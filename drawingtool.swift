@@ -9,12 +9,14 @@ import Vision
 private enum AnnotationMode: String, CaseIterable {
     case highlight = "Highlight"
     case handwriting = "Handwriting"
+    case selection = "Select"
     case note = "Note"
 
     var symbol: String {
         switch self {
         case .highlight: return "highlighter"
         case .handwriting: return "pencil.tip"
+        case .selection: return "lasso"
         case .note: return "note.text"
         }
     }
@@ -250,6 +252,27 @@ struct PencilAnnotationView: View {
         scheduleAutosave()
     }
 
+    /// Commits the lasso's current selection as one ordinary drawing mutation.
+    /// Since drawings are part of AnnotationSnapshot, this is undoable, redoable,
+    /// and persisted by the same autosave path as freehand strokes.
+    private func deleteSelectedStrokes() {
+        guard drawingHistoryBaseline == nil,
+              let canvas = canvasController.canvasView else { return }
+        let selectedStrokes = canvas.selectedStrokes
+        guard !selectedStrokes.isEmpty else { return }
+
+        let updatedDrawing = PKDrawing(strokes: drawing.strokes.filter { stroke in
+            !selectedStrokes.contains(where: { $0 == stroke })
+        })
+        guard updatedDrawing != drawing else { return }
+        undoHistory.append(currentSnapshot)
+        redoHistory.removeAll()
+        drawing = updatedDrawing
+        historySnapshot = currentSnapshot
+        canvas.selectedStrokes = []
+        scheduleAutosave()
+    }
+
     private func recordHistoryChange() {
         let snapshot = currentSnapshot
         guard snapshot != historySnapshot else { return }
@@ -364,6 +387,13 @@ struct PencilAnnotationView: View {
                 if mode == .highlight {
                     colorButtons
                 }
+                if mode == .selection {
+                    Button(action: deleteSelectedStrokes) {
+                        Label("Delete Selection", systemImage: "trash")
+                    }
+                    .tint(.red)
+                    .accessibilityHint("Delete the handwritten strokes selected with the lasso")
+                }
                 Rectangle()
                     .fill(Color.primary.opacity(0.12))
                     .frame(width: 1, height: 24)
@@ -416,6 +446,9 @@ struct PencilAnnotationView: View {
             modeButtonLabel(tool)
         }
         .buttonStyle(.plain)
+        .accessibilityHint(tool == .selection
+            ? "Use the PencilKit lasso to select, move, or resize handwriting"
+            : "Switch to the \(tool.rawValue.lowercased()) annotation tool")
     }
 
     private func modeButtonLabel(_ tool: AnnotationMode) -> some View {
@@ -714,6 +747,10 @@ private struct PencilCanvas: UIViewRepresentable {
                 color: UIColor.black.withAlphaComponent(0.88),
                 width: 2.2
             )
+        case .selection:
+            // PencilKit's lasso selects strokes as objects. Drag the selection
+            // to move it, or use its handles to resize it proportionally.
+            canvas.tool = PKLassoTool()
         case .note:
             break
         }
