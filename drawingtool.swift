@@ -256,21 +256,20 @@ struct PencilAnnotationView: View {
     /// Since drawings are part of AnnotationSnapshot, this is undoable, redoable,
     /// and persisted by the same autosave path as freehand strokes.
     private func deleteSelectedStrokes() {
-        guard drawingHistoryBaseline == nil,
-              let canvas = canvasController.canvasView else { return }
-        let selectedStrokes = canvas.selectedStrokes
-        guard !selectedStrokes.isEmpty else { return }
-
-        let updatedDrawing = PKDrawing(strokes: drawing.strokes.filter { stroke in
-            !selectedStrokes.contains(where: { $0 == stroke })
-        })
-        guard updatedDrawing != drawing else { return }
+        let selectedIDs = canvasController.selectedStrokeIDs
+        guard !selectedIDs.isEmpty else { return }
+    
         undoHistory.append(currentSnapshot)
         redoHistory.removeAll()
-        drawing = updatedDrawing
+    
+        drawing = PKDrawing(strokes: drawing.strokes.filter {
+            !selectedIDs.contains($0.id)
+        })
+    
+        canvasController.selectedStrokeIDs.removeAll()
         historySnapshot = currentSnapshot
-        canvas.selectedStrokes = []
         scheduleAutosave()
+        var selectedStrokeIDs: Set<UUID> = []
     }
 
     private func recordHistoryChange() {
