@@ -8,6 +8,7 @@ struct WorkspaceFile: Codable, Identifiable {
     var name: String
     var storedFileName: String
     var drawingData: Data = PKDrawing().dataRepresentation()
+    var pageDrawingData: [Data]? = nil
     var notes: [SavedStickyNote] = []
 
     var fileURL: URL { WorkspaceStore.filesDirectory.appendingPathComponent(storedFileName) }
@@ -16,6 +17,7 @@ struct WorkspaceFile: Codable, Identifiable {
 
 struct SavedStickyNote: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
+    var pageIndex: Int? = nil
     var text = ""
     var drawingData = PKDrawing().dataRepresentation()
     var handwritingEnabled = true
@@ -95,10 +97,13 @@ final class WorkspaceStore: ObservableObject {
         persist()
     }
 
-    func saveAnnotations(drawingData: Data, notes: [SavedStickyNote], workspaceID: UUID, fileID: UUID) {
+    func saveAnnotations(pageDrawingData: [Data], notes: [SavedStickyNote], workspaceID: UUID, fileID: UUID) {
         guard let workspaceIndex = workspaces.firstIndex(where: { $0.id == workspaceID }),
               let fileIndex = workspaces[workspaceIndex].files.firstIndex(where: { $0.id == fileID }) else { return }
-        workspaces[workspaceIndex].files[fileIndex].drawingData = drawingData
+        if let firstPageDrawing = pageDrawingData.first {
+            workspaces[workspaceIndex].files[fileIndex].drawingData = firstPageDrawing
+        }
+        workspaces[workspaceIndex].files[fileIndex].pageDrawingData = pageDrawingData
         workspaces[workspaceIndex].files[fileIndex].notes = notes
         persist()
     }
@@ -218,8 +223,8 @@ private struct WorkspaceDetailView: View {
                     List {
                         ForEach(workspace.files) { file in
                             NavigationLink {
-                                PencilAnnotationView(file: file) { drawing, notes in
-                                    store.saveAnnotations(drawingData: drawing, notes: notes, workspaceID: workspaceID, fileID: file.id)
+                                PencilAnnotationView(file: file) { drawings, notes in
+                                    store.saveAnnotations(pageDrawingData: drawings, notes: notes, workspaceID: workspaceID, fileID: file.id)
                                 }
                             } label: {
                                 Label {
