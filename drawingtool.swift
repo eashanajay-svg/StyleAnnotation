@@ -43,33 +43,11 @@ private enum AnnotationColor: String, CaseIterable, Identifiable {
 
 private struct StickyNote: Identifiable {
     let id = UUID()
-    var pageIndex = 0
     var text = ""
     var drawing = PKDrawing()
     var handwritingEnabled = false
     var offset = CGSize.zero
     var size = CGSize(width: 210, height: 190)
-}
-
-private struct ImportedPage: Identifiable {
-    let id = UUID()
-    let text: String
-    var drawing = PKDrawing()
-}
-
-private enum PDFReadingLayout: String, CaseIterable, Identifiable {
-    case vertical = "Vertical scroll"
-    case horizontal = "Horizontal swipe"
-
-    var id: String { rawValue }
-}
-
-private struct PagePositionPreferenceKey: PreferenceKey {
-    static let defaultValue: [Int: CGFloat] = [:]
-
-    static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
-        value.merge(nextValue(), uniquingKeysWith: { $1 })
-    }
 }
 
 private final class CanvasController: ObservableObject {
@@ -82,6 +60,10 @@ private final class CanvasController: ObservableObject {
     func redo() {
         canvasView?.undoManager?.redo()
     }
+
+    func clear() {
+        canvasView?.drawing = PKDrawing()
+    }
 }
 
 /// A document surface with PDF/TXT import, Apple Pencil annotation, and sticky notes.
@@ -93,11 +75,8 @@ struct PencilAnnotationView<Content: View>: View {
     @State private var mode: AnnotationMode = .highlight
     @State private var selectedColor: AnnotationColor = .yellow
     @State private var stickyNotes: [StickyNote] = []
-    @State private var importedPages: [ImportedPage]?
+    @State private var importedDocumentText: String?
     @State private var importedDocumentName: String?
-    @State private var isImportedPDF = false
-    @State private var pdfReadingLayout: PDFReadingLayout = .vertical
-    @State private var currentPageIndex = 0
     @State private var isImporterPresented = false
     @State private var importError: String?
     @StateObject private var canvasController = CanvasController()
@@ -110,62 +89,53 @@ struct PencilAnnotationView<Content: View>: View {
         self.content = content()
     }
 
+    private var canvasHeight: CGFloat {
+        guard let text = importedDocumentText else { return pageHeight }
+        // Reserve a little extra space so the imported text and its annotation canvas
+        // share a single, scrollable document surface.
+        let estimatedLines = ceil(Double(max(text.count, 1)) / 54.0)
+        return max(pageHeight, CGFloat(estimatedLines * 27.0 + 220.0))
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             toolbar
-            if isImportedPDF {
-                pdfLayoutPicker
-            }
 
-            if let pages = importedPages {
-                if isImportedPDF && pdfReadingLayout == .horizontal {
-                    TabView(selection: $currentPageIndex) {
-                        ForEach(pages.indices, id: \.self) { index in
-                            ScrollView {
-                                documentPage(at: index, pageCount: pages.count)
-                                    .padding(.vertical, 20)
-                            }
-                            .background(Color(uiColor: .secondarySystemBackground))
-                            .tag(index)
-                        }
-                    }
-                    .tabViewStyle(.page(indexDisplayMode: .automatic))
-                    .background(Color(uiColor: .secondarySystemBackground))
-                } else {
-                    GeometryReader { geometry in
-                        ScrollView {
-                            VStack(spacing: 24) {
-                                ForEach(pages.indices, id: \.self) { index in
-                                    documentPage(at: index, pageCount: pages.count)
-                                }
-                            }
-                            .padding(.horizontal, 24)
-                            .padding(.vertical, 20)
-                        }
-                        .coordinateSpace(name: "pdfScroll")
-                        .onPreferenceChange(PagePositionPreferenceKey.self) { positions in
-                            if let nearestPage = positions.min(by: {
-                                abs($0.value - geometry.size.height / 2)
-                                    < abs($1.value - geometry.size.height / 2)
-                            })?.key {
-                                currentPageIndex = nearestPage
-                            }
-                        }
-                    }
-                    .background(Color(uiColor: .secondarySystemBackground))
-                }
-            } else {
-                ScrollView {
-                    annotationSurface(
-                        content: content,
-                        pageIndex: 0,
-                        height: pageHeight
+            ScrollView {
+                ZStack(alignment: .topLeading) {
+                    displayedContent
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(36)
+
+                    PencilCanvas(
+                        drawing: $drawing,
+                        mode: mode,
+                        color: selectedColor.color,
+                        controller: canvasController
                     )
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 20)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: canvasHeight)
+
+                    ForEach($stickyNotes) { $note in
+                        StickyNoteCard(note: $note) {
+                            let noteID = note.id
+                            stickyNotes.removeAll { $0.id == noteID }
+                        }
+                    }
                 }
-                .background(Color(uiColor: .secondarySystemBackground))
+                .frame(maxWidth: .infinity)
+                .frame(height: canvasHeight)
+                .background(Color(uiColor: .systemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+                }
+                .shadow(color: .black.opacity(0.06), radius: 16, y: 6)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 20)
             }
+            .background(Color(uiColor: .secondarySystemBackground))
         }
         .background(Color(uiColor: .secondarySystemBackground))
         .fileImporter(
@@ -191,153 +161,29 @@ struct PencilAnnotationView<Content: View>: View {
         }
     }
 
-    private var pdfLayoutPicker: some View {
-        HStack(spacing: 12) {
-            Label("PDF pages", systemImage: "doc.text")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.secondary)
-            Picker("PDF page layout", selection: $pdfReadingLayout) {
-                ForEach(PDFReadingLayout.allCases) { layout in
-                    Text(layout.rawValue).tag(layout)
-                }
+    @ViewBuilder
+    private var displayedContent: some View {
+        if let text = importedDocumentText {
+            VStack(alignment: .leading, spacing: 18) {
+                Text(importedDocumentName ?? "Imported document")
+                    .font(.system(size: 28, weight: .bold, design: .serif))
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.12))
+                    .frame(height: 1)
+
+                Text(text)
+                    .font(.system(size: 18, design: .serif))
+                    .lineSpacing(8)
+                    .foregroundStyle(.primary.opacity(0.9))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             }
-            .pickerStyle(.segmented)
-            .fixedSize()
-            .accessibilityLabel("PDF page layout")
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 10)
-        .background(Color(uiColor: .secondarySystemBackground))
-    }
-
-    private func documentPage(at index: Int, pageCount: Int) -> some View {
-        let page = importedPages?[index]
-        let height = pageHeight(for: page?.text ?? "")
-        let pageContent = VStack(alignment: .leading, spacing: 18) {
-            Text(importedDocumentName ?? "Imported document")
-                .font(.system(size: 28, weight: .bold, design: .serif))
-                .foregroundStyle(.primary)
-                .textSelection(.enabled)
-
-            if isImportedPDF {
-                Text("Page \(index + 1) of \(pageCount)")
-                    .font(.system(size: 14, weight: .medium, design: .rounded))
-                    .foregroundStyle(.secondary)
-            }
-
-            Rectangle()
-                .fill(Color.primary.opacity(0.12))
-                .frame(height: 1)
-
-            Text(page?.text ?? "")
-                .font(.system(size: 18, design: .serif))
-                .lineSpacing(8)
-                .foregroundStyle(.primary.opacity(0.9))
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-        }
-
-        return annotationSurface(
-            content: pageContent,
-            pageIndex: index,
-            height: height
-        )
-    }
-
-    private func clearAnnotations() {
-        if var pages = importedPages {
-            for index in pages.indices {
-                pages[index].drawing = PKDrawing()
-            }
-            importedPages = pages
         } else {
-            drawing = PKDrawing()
-        }
-        stickyNotes.removeAll()
-    }
-
-    private func annotationSurface(
-        content: some View,
-        pageIndex: Int,
-        height: CGFloat
-    ) -> some View {
-        ZStack(alignment: .topLeading) {
             content
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .padding(36)
-
-            PencilCanvas(
-                drawing: pageDrawingBinding(at: pageIndex),
-                mode: mode,
-                color: selectedColor.color,
-                controller: pageIndex == currentPageIndex ? canvasController : nil,
-                drawingPolicy: isImportedPDF ? .pencilOnly : .anyInput
-            )
-            .frame(maxWidth: .infinity)
-            .frame(height: height)
-
-            ForEach(stickyNotes.filter { $0.pageIndex == pageIndex }) { note in
-                StickyNoteCard(note: stickyNoteBinding(for: note.id)) {
-                    stickyNotes.removeAll { $0.id == note.id }
-                }
-            }
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: height)
-        .background(Color(uiColor: .systemBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Color.primary.opacity(0.07), lineWidth: 1)
-        }
-        .shadow(color: .black.opacity(0.06), radius: 16, y: 6)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 8)
-        .background {
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: PagePositionPreferenceKey.self,
-                    value: [pageIndex: proxy.frame(in: .named("pdfScroll")).midY]
-                )
-            }
-        }
-    }
-
-    private func pageHeight(for text: String) -> CGFloat {
-        let estimatedLines = ceil(Double(max(text.count, 1)) / 54.0)
-        return max(pageHeight, CGFloat(estimatedLines * 27.0 + 220.0))
-    }
-
-    private func pageDrawingBinding(at index: Int) -> Binding<PKDrawing> {
-        Binding(
-            get: {
-                guard let pages = importedPages, pages.indices.contains(index) else {
-                    return drawing
-                }
-                return pages[index].drawing
-            },
-            set: { updatedDrawing in
-                guard var pages = importedPages, pages.indices.contains(index) else {
-                    drawing = updatedDrawing
-                    return
-                }
-                pages[index].drawing = updatedDrawing
-                importedPages = pages
-            }
-        )
-    }
-
-    private func stickyNoteBinding(for id: UUID) -> Binding<StickyNote> {
-        Binding(
-            get: {
-                stickyNotes.first { $0.id == id } ?? StickyNote()
-            },
-            set: { updatedNote in
-                guard let index = stickyNotes.firstIndex(where: { $0.id == id }) else { return }
-                stickyNotes[index] = updatedNote
-            }
-        )
     }
 
     private var toolbar: some View {
@@ -408,7 +254,7 @@ struct PencilAnnotationView<Content: View>: View {
             } else if mode == .note {
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
-                        stickyNotes.append(StickyNote(pageIndex: currentPageIndex))
+                        stickyNotes.append(StickyNote())
                     }
                 } label: {
                     Label("Add sticky note", systemImage: "note.text.badge.plus")
@@ -436,7 +282,8 @@ struct PencilAnnotationView<Content: View>: View {
             .accessibilityLabel("Redo")
 
             Button {
-                clearAnnotations()
+                canvasController.clear()
+                stickyNotes.removeAll()
             } label: {
                 Image(systemName: "trash")
             }
@@ -461,10 +308,9 @@ struct PencilAnnotationView<Content: View>: View {
         }
 
         do {
-            let pages: [String]
-            let isPDF = url.pathExtension.lowercased() == "pdf"
-            if isPDF {
-                pages = try extractTextPages(fromPDFAt: url)
+            let text: String
+            if url.pathExtension.lowercased() == "pdf" {
+                text = try extractText(fromPDFAt: url)
             } else {
                 let data = try Data(contentsOf: url)
                 guard let decoded = String(data: data, encoding: .utf8)
@@ -472,19 +318,14 @@ struct PencilAnnotationView<Content: View>: View {
                         ?? String(data: data, encoding: .isoLatin1) else {
                     throw DocumentImportError.unsupportedTextEncoding
                 }
-                pages = [decoded]
+                text = decoded
             }
 
-            guard pages.contains(where: {
-                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }) else {
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw DocumentImportError.noReadableText
             }
-            importedPages = pages.map { ImportedPage(text: $0) }
+            importedDocumentText = text
             importedDocumentName = url.deletingPathExtension().lastPathComponent
-            isImportedPDF = isPDF
-            pdfReadingLayout = .vertical
-            currentPageIndex = 0
             drawing = PKDrawing()
             stickyNotes.removeAll()
         } catch {
@@ -492,27 +333,24 @@ struct PencilAnnotationView<Content: View>: View {
         }
     }
 
-    private func extractTextPages(fromPDFAt url: URL) throws -> [String] {
+    private func extractText(fromPDFAt url: URL) throws -> String {
         guard let document = PDFDocument(url: url) else {
             throw DocumentImportError.invalidPDF
         }
 
         var pageTexts: [String] = []
         for pageIndex in 0..<document.pageCount {
-            guard let page = document.page(at: pageIndex) else {
-                pageTexts.append("")
-                continue
-            }
+            guard let page = document.page(at: pageIndex) else { continue }
             let embeddedText = page.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let pageText = embeddedText.isEmpty ? try recognizeText(on: page) : embeddedText
-            pageTexts.append(pageText)
+            if !pageText.isEmpty {
+                pageTexts.append(pageText)
+            }
         }
-        guard pageTexts.contains(where: {
-            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }) else {
-            throw DocumentImportError.noReadableText
-        }
-        return pageTexts
+        guard !pageTexts.isEmpty else { throw DocumentImportError.noReadableText }
+        return pageTexts.enumerated().map { index, text in
+            "Page \(index + 1)\n\n\(text)"
+        }.joined(separator: "\n\n")
     }
 
     /// OCR makes image-only/scanned PDF pages importable as well as text PDFs.
@@ -599,8 +437,7 @@ private struct StickyNoteCard: View {
                     drawing: $note.drawing,
                     mode: .handwriting,
                     color: .black,
-                    controller: nil,
-                    drawingPolicy: .anyInput
+                    controller: nil
                 )
                 .background(Color.white.opacity(0.35))
                 .clipShape(RoundedRectangle(cornerRadius: 3))
@@ -656,14 +493,13 @@ private struct PencilCanvas: UIViewRepresentable {
     let mode: AnnotationMode
     let color: Color
     let controller: CanvasController?
-    let drawingPolicy: PKCanvasViewDrawingPolicy
 
     func makeUIView(context: Context) -> PKCanvasView {
         let canvas = PKCanvasView()
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
         canvas.isScrollEnabled = false
-        canvas.drawingPolicy = drawingPolicy
+        canvas.drawingPolicy = .anyInput
         canvas.delegate = context.coordinator
         canvas.drawing = drawing
         controller?.canvasView = canvas
@@ -676,7 +512,6 @@ private struct PencilCanvas: UIViewRepresentable {
         if canvas.drawing != drawing {
             canvas.drawing = drawing
         }
-        canvas.drawingPolicy = drawingPolicy
         controller?.canvasView = canvas
         updateTool(on: canvas)
     }
