@@ -131,14 +131,41 @@ final class WorkspaceStore: ObservableObject {
     }
 }
 
+/// A persistent appearance selector shared by the workspace and annotation screens.
+struct AppearanceMenu: View {
+    @AppStorage("styleAnnotation.appearance") private var appearance = "light"
+
+    var body: some View {
+        Menu {
+            Button {
+                appearance = "light"
+            } label: {
+                Label("Light mode", systemImage: appearance == "light" ? "checkmark.circle.fill" : "sun.max")
+            }
+            Button {
+                appearance = "dark"
+            } label: {
+                Label("Dark mode", systemImage: appearance == "dark" ? "checkmark.circle.fill" : "moon")
+            }
+        } label: {
+            Label("Appearance", systemImage: appearance == "dark" ? "moon.fill" : "sun.max.fill")
+                .labelStyle(.iconOnly)
+        }
+        .accessibilityLabel("Choose light or dark appearance")
+        .accessibilityHint("Changes the app appearance and saves your choice")
+    }
+}
+
 @main
 struct StyleAnnotationApp: App {
     @StateObject private var store = WorkspaceStore()
+    @AppStorage("styleAnnotation.appearance") private var appearance = "light"
 
     var body: some Scene {
         WindowGroup {
             WorkspaceHomeView()
                 .environmentObject(store)
+                .preferredColorScheme(appearance == "dark" ? .dark : .light)
         }
     }
 }
@@ -211,6 +238,9 @@ private struct WorkspaceHomeView: View {
                 WorkspaceDetailView(workspaceID: workspaceID)
             }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    AppearanceMenu()
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { newWorkspaceName = ""; isCreatingWorkspace = true } label: {
                         Label("New workspace", systemImage: "plus")
@@ -295,6 +325,9 @@ private struct WorkspaceDetailView: View {
         }
         .navigationTitle(workspace?.name ?? "Workspace")
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                AppearanceMenu()
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { isImporterPresented = true } label: { Label("Add files", systemImage: "plus") }
             }
