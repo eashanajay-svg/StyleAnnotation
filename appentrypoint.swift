@@ -73,10 +73,18 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func deleteWorkspace(_ id: UUID) {
-        guard let workspace = workspaces.first(where: { $0.id == id }) else { return }
-        workspace.files.forEach { try? FileManager.default.removeItem(at: $0.fileURL) }
-        workspaces.removeAll { $0.id == id }
-        persist()
+        guard let index = workspaces.firstIndex(where: { $0.id == id }) else { return }
+
+        let removedWorkspace = workspaces.remove(at: index)
+        guard persist() else {
+            workspaces.insert(removedWorkspace, at: index)
+            return
+        }
+
+        let remainingFileNames = Set(workspaces.flatMap { $0.files.map(\.storedFileName) })
+        for fileName in Set(removedWorkspace.files.map(\.storedFileName)) where !remainingFileNames.contains(fileName) {
+            removeStoredFileIfSafe(named: fileName)
+        }
     }
 
     func addFiles(_ urls: [URL], to workspaceID: UUID) throws {
@@ -103,9 +111,23 @@ final class WorkspaceStore: ObservableObject {
         persist()
     }
 
-    private func persist() {
-        guard let data = try? JSONEncoder().encode(workspaces) else { return }
-        try? data.write(to: storeURL, options: .atomic)
+    private func persist() -> Bool {
+        guard let data = try? JSONEncoder().encode(workspaces) else { return false }
+        do {
+            try data.write(to: storeURL, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func removeStoredFileIfSafe(named fileName: String) {
+        let directory = Self.filesDirectory.standardizedFileURL
+        let fileURL = directory.appendingPathComponent(fileName).standardizedFileURL
+        guard fileURL.deletingLastPathComponent() == directory,
+              let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              attributes[.type] as? FileAttributeType == .typeRegular else { return }
+        try? FileManager.default.removeItem(at: fileURL)
     }
 }
 
@@ -125,6 +147,14 @@ private struct WorkspaceHomeView: View {
     @EnvironmentObject private var store: WorkspaceStore
     @State private var isCreatingWorkspace = false
     @State private var newWorkspaceName = ""
+    @State private var workspacePendingDeletion: Workspace?
+
+    private var isDeleteConfirmationPresented: Binding<Bool> {
+        Binding(
+            get: { workspacePendingDeletion != nil },
+            set: { if !$0 { workspacePendingDeletion = nil } }
+        )
+    }
 
     var body: some View {
         NavigationStack {
@@ -163,7 +193,12 @@ private struct WorkspaceHomeView: View {
                                     isCreatingWorkspace = true
                                 }
                                 Button("Delete", systemImage: "trash", role: .destructive) {
-                                    store.deleteWorkspace(workspace.id)
+                                    workspacePendingDeletion = workspace
+                                }
+                            }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button("Delete", systemImage: "trash", role: .destructive) {
+                                    workspacePendingDeletion = workspace
                                 }
                             }
                         }
@@ -189,6 +224,22 @@ private struct WorkspaceHomeView: View {
                 Button("Save") { store.createWorkspace(named: newWorkspaceName) }
             } message: {
                 Text("Give this workspace a name you can recognize later.")
+            }
+            .confirmationDialog(
+                "Delete workspace?",
+                isPresented: isDeleteConfirmationPresented,
+                titleVisibility: .visible,
+                presenting: workspacePendingDeletion
+            ) { workspace in
+                Button("Delete \"\(workspace.name)\"", role: .destructive) {
+                    store.deleteWorkspace(workspace.id)
+                    workspacePendingDeletion = nil
+                }
+                Button("Cancel", role: .cancel) {
+                    workspacePendingDeletion = nil
+                }
+            } message: { workspace in
+                Text("This permanently deletes the workspace and its stored files. This action cannot be undone.")
             }
         }
     }
