@@ -3,10 +3,12 @@
 StyleAnnotation is a digital reading and annotation app for organizing documents into workspaces and marking them up with a stylus or other input. It supports PDF and plain-text files, with annotations saved separately for each file.
 
 ## Features
-Workspaces: Create, rename, and delete workspaces for classes, projects, or reading lists.
-Document import: Add one or more PDF or plain-text files to a workspace.
+### Workspaces: 
+Create, rename, and delete workspaces for classes, projects, or reading lists.
+### Document import: 
+Add one or more PDF or plain-text files to a workspace.
 PDF and text viewing: Read multi-page PDFs and plain-text documents in the annotation view. When a PDF page has no selectable text, the app attempts to recognize text with Apple Vision OCR.
-Annotation tools:
+### Annotation tools:
 Highlight with yellow, pink, blue, green, or purple.
 Write or draw with black ink.
 Use PencilKit’s lasso to select, move, and resize handwriting.
