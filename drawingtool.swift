@@ -151,6 +151,11 @@ struct PencilAnnotationView: View {
         .background(Color(uiColor: .secondarySystemBackground))
         .navigationTitle(file.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                AppearanceMenu()
+            }
+        }
         .onAppear {
             canvasController.onDrawingBegan = { beginDrawingHistoryGroup() }
             canvasController.onDrawingEnded = { finishDrawingHistoryGroup() }
@@ -699,7 +704,6 @@ private struct PencilCanvas: UIViewRepresentable {
         canvas.isUserInteractionEnabled = mode != .note
         controller?.canvasView = canvas
         updateTool(on: canvas)
-
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -739,7 +743,6 @@ private struct PencilCanvas: UIViewRepresentable {
 
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
             parent.drawing = canvasView.drawing
-
         }
     }
 }
