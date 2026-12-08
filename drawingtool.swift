@@ -96,6 +96,7 @@ private final class CanvasController: ObservableObject {
     weak var canvasView: PKCanvasView?
     var onDrawingBegan: (() -> Void)?
     var onDrawingEnded: (() -> Void)?
+    var selectedStrokeIDs: Set<UUID> = []
 }
 
 struct PencilAnnotationView: View {
@@ -252,32 +253,29 @@ struct PencilAnnotationView: View {
         scheduleAutosave()
     }
 
-    /// Commits the lasso's current selection as one ordinary drawing mutation.
-    /// Since drawings are part of AnnotationSnapshot, this is undoable, redoable,
-    /// and persisted by the same autosave path as freehand strokes.
     private func deleteSelectedStrokes() {
-        let selectedIDs = canvasController.selectedStrokeIDs
-        guard !selectedIDs.isEmpty else { return }
-    
+        guard let canvas = canvasController.canvasView else { return }
+
+        let selected = canvas.selectedStrokes
+        guard !selected.isEmpty else { return }
+
         undoHistory.append(currentSnapshot)
         redoHistory.removeAll()
-    
+
+        let selectedIDs = Set(selected.map(\PKStroke.id))
         drawing = PKDrawing(strokes: drawing.strokes.filter {
             !selectedIDs.contains($0.id)
         })
-    
+
         canvasController.selectedStrokeIDs.removeAll()
         historySnapshot = currentSnapshot
         scheduleAutosave()
-        var selectedStrokeIDs: Set<UUID> = []
     }
 
     private func recordHistoryChange() {
         let snapshot = currentSnapshot
         guard snapshot != historySnapshot else { return }
 
-        // PencilKit reports changes throughout a stroke. Group those callbacks
-        // into one undo step, rather than making undo stop at partial strokes.
         if drawingHistoryBaseline != nil {
             historySnapshot = snapshot
             return
@@ -728,6 +726,12 @@ private struct PencilCanvas: UIViewRepresentable {
         canvas.isUserInteractionEnabled = mode != .note
         controller?.canvasView = canvas
         updateTool(on: canvas)
+
+        if mode == .selection, let controller {
+            controller.selectedStrokeIDs = Set(canvas.selectedStrokes.map(\PKStroke.id))
+        } else {
+            controller?.selectedStrokeIDs.removeAll()
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -747,8 +751,6 @@ private struct PencilCanvas: UIViewRepresentable {
                 width: 2.2
             )
         case .selection:
-            // PencilKit's lasso selects strokes as objects. Drag the selection
-            // to move it, or use its handles to resize it proportionally.
             canvas.tool = PKLassoTool()
         case .note:
             break
@@ -769,6 +771,10 @@ private struct PencilCanvas: UIViewRepresentable {
 
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
             parent.drawing = canvasView.drawing
+
+            if parent.mode == .selection, let controller = parent.controller {
+                controller.selectedStrokeIDs = Set(canvasView.selectedStrokes.map(\PKStroke.id))
+            }
         }
     }
 }
