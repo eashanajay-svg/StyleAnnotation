@@ -63,7 +63,8 @@ struct PencilAnnotationView: View {
 
     @State private var drawing: PKDrawing
     @State private var mode: AnnotationMode = .highlight
-    @State private var selectedColor: AnnotationColor = .yellow
+    @State private var selectedColor: Color = AnnotationColor.yellow.color
+    @State private var isColorPickerPresented = false
     @State private var touchDrawingEnabled = false
     @State private var importError: String?
     @State private var isDeleteAllConfirmationPresented = false
@@ -157,7 +158,7 @@ struct PencilAnnotationView: View {
                 PencilCanvas(
                     drawing: $drawing,
                     mode: mode,
-                    color: selectedColor.color,
+                    color: selectedColor,
                     touchDrawingEnabled: touchDrawingEnabled,
                     controller: canvasController
                 )
@@ -379,12 +380,26 @@ struct PencilAnnotationView: View {
             ForEach(AnnotationColor.allCases) { annotationColor in
                 colorButton(annotationColor)
             }
+
+            Button {
+                isColorPickerPresented = true
+            } label: {
+                RainbowColorPickerButton()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Choose a custom highlight color")
+            .accessibilityHint("Opens a hue and shade picker")
+            .popover(isPresented: $isColorPickerPresented, arrowEdge: .bottom) {
+                HighlightColorPicker(color: $selectedColor)
+                    .padding(16)
+                    .presentationCompactAdaptation(.popover)
+            }
         }
     }
 
     private func colorButton(_ annotationColor: AnnotationColor) -> some View {
         Button {
-            selectedColor = annotationColor
+            selectedColor = annotationColor.color
         } label: {
             colorButtonLabel(annotationColor)
         }
@@ -393,7 +408,7 @@ struct PencilAnnotationView: View {
     }
 
     private func colorButtonLabel(_ annotationColor: AnnotationColor) -> some View {
-        let isSelected = selectedColor == annotationColor
+        let isSelected = selectedColor == annotationColor.color
         let strokeOpacity = isSelected ? 0.8 : 0.15
         let strokeWidth: CGFloat = isSelected ? 2 : 1
 
@@ -431,6 +446,174 @@ struct PencilAnnotationView: View {
         return observations.compactMap { observation in
             observation.topCandidates(1).first?.string
         }.joined(separator: "\n")
+    }
+}
+
+private struct RainbowColorPickerButton: View {
+    private let rainbow = [
+        Color.red, Color.yellow, Color.green, Color.cyan,
+        Color.blue, Color.purple, Color.red
+    ]
+
+    var body: some View {
+        Circle()
+            .fill(AngularGradient(colors: rainbow, center: .center))
+            .frame(width: 30, height: 30)
+            .overlay {
+                Circle()
+                    .fill(Color(uiColor: .systemBackground))
+                    .padding(4)
+                    .overlay {
+                        Image(systemName: "plus")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.primary)
+                    }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+private struct HighlightColorPicker: View {
+    @Binding var color: Color
+    @State private var hue: Double
+    @State private var saturation: Double
+    @State private var brightness: Double
+
+    init(color: Binding<Color>) {
+        _color = color
+        let uiColor = UIColor(color.wrappedValue)
+        var hueValue: CGFloat = 0
+        var saturationValue: CGFloat = 0
+        var brightnessValue: CGFloat = 0
+        uiColor.getHue(
+            &hueValue,
+            saturation: &saturationValue,
+            brightness: &brightnessValue,
+            alpha: nil
+        )
+        _hue = State(initialValue: Double(hueValue))
+        _saturation = State(initialValue: Double(saturationValue))
+        _brightness = State(initialValue: Double(brightnessValue))
+    }
+
+    private let rainbow = [
+        Color.red, Color.yellow, Color.green, Color.cyan,
+        Color.blue, Color.purple, Color.red
+    ]
+
+    var body: some View {
+        VStack(spacing: 16) {
+            saturationBrightnessPicker
+                .frame(width: 256, height: 256)
+
+            hueSlider
+                .frame(width: 256, height: 24)
+        }
+        .padding(4)
+        .accessibilityElement(children: .contain)
+        .onAppear(perform: synchronizeComponents)
+    }
+
+    private var saturationBrightnessPicker: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .topLeading) {
+                Rectangle()
+                    .fill(Color(hue: hue, saturation: 1, brightness: 1))
+                LinearGradient(
+                    colors: [.white, .clear],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                LinearGradient(
+                    colors: [.clear, .black],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                Circle()
+                    .fill(color)
+                    .frame(width: 16, height: 16)
+                    .overlay {
+                        Circle().stroke(.white, lineWidth: 2)
+                    }
+                    .shadow(color: .black.opacity(0.35), radius: 2)
+                    .position(
+                        x: 8 + saturation * (geometry.size.width - 16),
+                        y: 8 + (1 - brightness) * (geometry.size.height - 16)
+                    )
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        saturation = min(
+                            max((value.location.x - 8) / (geometry.size.width - 16), 0),
+                            1
+                        )
+                        brightness = 1 - min(
+                            max((value.location.y - 8) / (geometry.size.height - 16), 0),
+                            1
+                        )
+                        updateColor()
+                    }
+            )
+            .accessibilityLabel("Color shade")
+            .accessibilityHint("Drag right for more saturation and down for darker shades")
+        }
+    }
+
+    private var hueSlider: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                LinearGradient(colors: rainbow, startPoint: .leading, endPoint: .trailing)
+                    .frame(height: 12)
+                    .clipShape(Capsule())
+                    .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+                Circle()
+                    .fill(Color(hue: hue, saturation: 1, brightness: 1))
+                    .frame(width: 18, height: 18)
+                    .overlay {
+                        Circle().stroke(.white, lineWidth: 2)
+                    }
+                    .shadow(color: .black.opacity(0.25), radius: 2)
+                    .position(
+                        x: 9 + hue * (geometry.size.width - 18),
+                        y: geometry.size.height / 2
+                    )
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        hue = min(
+                            max((value.location.x - 9) / (geometry.size.width - 18), 0),
+                            1
+                        )
+                        updateColor()
+                    }
+            )
+            .accessibilityLabel("Hue")
+            .accessibilityHint("Slide through the rainbow to change the color")
+        }
+    }
+
+    private func updateColor() {
+        color = Color(hue: hue, saturation: saturation, brightness: brightness)
+    }
+
+    private func synchronizeComponents() {
+        var hueValue: CGFloat = 0
+        var saturationValue: CGFloat = 0
+        var brightnessValue: CGFloat = 0
+        UIColor(color).getHue(
+            &hueValue,
+            saturation: &saturationValue,
+            brightness: &brightnessValue,
+            alpha: nil
+        )
+        hue = Double(hueValue)
+        saturation = Double(saturationValue)
+        brightness = Double(brightnessValue)
     }
 }
 
