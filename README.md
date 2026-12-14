@@ -12,6 +12,7 @@ PDF and text viewing: Read multi-page PDFs and plain-text documents in the annot
 Highlight with yellow, pink, blue, green, or purple.
 Write or draw with black ink.
 Use PencilKit’s lasso to select, move, and resize handwriting.
+Erase complete handwriting or highlight strokes with the vector eraser.
 Touch scrolling: Use touch to scroll by default, or enable touch drawing from the annotation toolbar.
 Undo and redo: Reverse or restore drawing changes.
 Delete all: Clear a file’s drawings after confirming the action.

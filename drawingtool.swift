@@ -9,12 +9,14 @@ private enum AnnotationMode: String, CaseIterable {
     case highlight = "Highlight"
     case handwriting = "Handwriting"
     case selection = "Select"
+    case eraser = "Erase"
 
     var symbol: String {
         switch self {
         case .highlight: return "highlighter"
         case .handwriting: return "pencil.tip"
         case .selection: return "lasso"
+        case .eraser: return "eraser"
         }
     }
 }
@@ -523,6 +525,8 @@ private struct PencilCanvas: UIViewRepresentable {
             )
         case .selection:
             canvas.tool = PKLassoTool()
+        case .eraser:
+            canvas.tool = PKEraserTool(.vector)
         }
     }
 

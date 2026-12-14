@@ -33,8 +33,10 @@ class DrawingDemo:
         self.mode = tk.StringVar(value="Highlight")
         self.selected_color = tk.StringVar(value="Yellow")
         self.strokes: list[Stroke] = []
-        self.redo_strokes: list[Stroke] = []
+        self.history: list[list[Stroke]] = []
+        self.redo_history: list[list[Stroke]] = []
         self.active_stroke: Stroke | None = None
+        self.erase_session_before: list[Stroke] | None = None
 
         self._build_toolbar()
 
@@ -61,8 +63,8 @@ class DrawingDemo:
             side=tk.LEFT, padx=(0, 14)
         )
 
-        mode_icons = {"Highlight": "▰", "Note": "✎"}
-        for label in ("Highlight", "Note"):
+        mode_icons = {"Highlight": "▰", "Note": "✎", "Erase": "⌫"}
+        for label in ("Highlight", "Note", "Erase"):
             ttk.Radiobutton(
                 toolbar,
                 text=f"{mode_icons[label]}  {label}",
@@ -121,10 +123,17 @@ class DrawingDemo:
             )
         if self.mode.get() == "Highlight":
             self.status.configure(text="▰ Highlight mode")
+        elif self.mode.get() == "Erase":
+            self.status.configure(text="⌫ Erase mode")
         else:
             self.status.configure(text="✎ Note mode · black ink")
 
     def _start_stroke(self, event: tk.Event) -> None:
+        if self.mode.get() == "Erase":
+            self.erase_session_before = None
+            self._erase_at(event)
+            return
+
         width, height = self._canvas_size()
         self.active_stroke = Stroke(
             mode=self.mode.get(),
@@ -134,6 +143,9 @@ class DrawingDemo:
         self._draw_page()
 
     def _continue_stroke(self, event: tk.Event) -> None:
+        if self.mode.get() == "Erase":
+            self._erase_at(event)
+            return
         if self.active_stroke is None:
             return
         width, height = self._canvas_size()
@@ -143,27 +155,104 @@ class DrawingDemo:
             self._draw_page()
 
     def _finish_stroke(self, _event: tk.Event) -> None:
+        if self.mode.get() == "Erase":
+            if self.erase_session_before is not None:
+                self.history.append(self.erase_session_before)
+                self.redo_history.clear()
+            self.erase_session_before = None
+            self._draw_page()
+            return
+
         if self.active_stroke is not None:
             if len(self.active_stroke.points) > 1:
+                self.history.append(self.strokes.copy())
                 self.strokes.append(self.active_stroke)
-                self.redo_strokes.clear()
+                self.redo_history.clear()
             self.active_stroke = None
             self._draw_page()
 
     def _undo(self, _event: tk.Event | None = None) -> None:
-        if self.strokes:
-            self.redo_strokes.append(self.strokes.pop())
-            self._draw_page()
+        if not self.history:
+            return
+        self.redo_history.append(self.strokes.copy())
+        self.strokes = self.history.pop()
+        self._draw_page()
 
     def _redo(self, _event: tk.Event | None = None) -> None:
-        if self.redo_strokes:
-            self.strokes.append(self.redo_strokes.pop())
-            self._draw_page()
+        if not self.redo_history:
+            return
+        self.history.append(self.strokes.copy())
+        self.strokes = self.redo_history.pop()
+        self._draw_page()
 
     def _clear(self) -> None:
+        if not self.strokes:
+            return
+        self.history.append(self.strokes.copy())
         self.strokes.clear()
-        self.redo_strokes.clear()
+        self.redo_history.clear()
         self._draw_page()
+
+    def _erase_at(self, event: tk.Event) -> None:
+        width, height = self._canvas_size()
+        point = (event.x / width, event.y / height)
+        radius = 18 / max(min(width, height), 1)
+        remaining: list[Stroke] = []
+
+        for stroke in self.strokes:
+            if self._stroke_hits_point(stroke, point, radius, width, height):
+                if self.erase_session_before is None:
+                    self.erase_session_before = self.strokes.copy()
+            else:
+                remaining.append(stroke)
+
+        if len(remaining) != len(self.strokes):
+            self.strokes = remaining
+            self._draw_page()
+
+    def _stroke_hits_point(
+        self,
+        stroke: Stroke,
+        point: tuple[float, float],
+        radius: float,
+        width: int,
+        height: int,
+    ) -> bool:
+        px, py = point
+        for index, raw_point in enumerate(stroke.points):
+            sx = raw_point[0] * width
+            sy = raw_point[1] * height
+            ex = px * width
+            ey = py * height
+            if ((sx - ex) ** 2 + (sy - ey) ** 2) <= (radius * min(width, height)) ** 2:
+                return True
+            if index > 0:
+                previous = stroke.points[index - 1]
+                ax = previous[0] * width
+                ay = previous[1] * height
+                bx = sx
+                by = sy
+                segment_x = bx - ax
+                segment_y = by - ay
+                length_squared = segment_x * segment_x + segment_y * segment_y
+                if length_squared == 0:
+                    continue
+                t = max(
+                    0.0,
+                    min(
+                        1.0,
+                        ((ex - ax) * segment_x + (ey - ay) * segment_y)
+                        / length_squared,
+                    ),
+                )
+                closest_x = ax + t * segment_x
+                closest_y = ay + t * segment_y
+                if (
+                    (ex - closest_x) ** 2 + (ey - closest_y) ** 2
+                    <= (radius * min(width, height)) ** 2
+                ):
+                    return True
+        return False
 
     def _canvas_size(self) -> tuple[int, int]:
         return max(self.canvas.winfo_width(), 1), max(self.canvas.winfo_height(), 1)
@@ -264,9 +353,9 @@ class DrawingDemo:
         for stroke in visible_strokes:
             self._draw_stroke(stroke, width, height)
 
-        self.undo_button.configure(state=tk.NORMAL if self.strokes else tk.DISABLED)
+        self.undo_button.configure(state=tk.NORMAL if self.history else tk.DISABLED)
         self.redo_button.configure(
-            state=tk.NORMAL if self.redo_strokes else tk.DISABLED
+            state=tk.NORMAL if self.redo_history else tk.DISABLED
         )
 
     def _draw_stroke(self, stroke: Stroke, width: int, height: int) -> None:
