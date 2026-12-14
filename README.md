@@ -12,9 +12,9 @@ PDF and text viewing: Read multi-page PDFs and plain-text documents in the annot
 Highlight with yellow, pink, blue, green, or purple.
 Write or draw with black ink.
 Use PencilKit’s lasso to select, move, and resize handwriting.
-Add sticky notes, then type in them or write by hand. Notes can be moved, resized, and deleted.
-Undo and redo: Reverse or restore drawing and sticky-note changes.
-Delete all: Clear a file’s drawings and notes after confirming the action.
+Touch scrolling: Use touch to scroll by default, or enable touch drawing from the annotation toolbar.
+Undo and redo: Reverse or restore drawing changes.
+Delete all: Clear a file’s drawings after confirming the action.
 Autosave: Annotation changes are saved automatically and again when leaving a document.
 Appearance: Choose light or dark mode; the selection is remembered.
 

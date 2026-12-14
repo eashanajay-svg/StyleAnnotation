@@ -3,21 +3,18 @@ import PDFKit
 import PencilKit
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 import Vision
 
 private enum AnnotationMode: String, CaseIterable {
     case highlight = "Highlight"
     case handwriting = "Handwriting"
     case selection = "Select"
-    case note = "Note"
 
     var symbol: String {
         switch self {
         case .highlight: return "highlighter"
         case .handwriting: return "pencil.tip"
         case .selection: return "lasso"
-        case .note: return "note.text"
         }
     }
 }
@@ -36,59 +33,19 @@ private enum AnnotationColor: String, CaseIterable, Identifiable {
     }
 }
 
-private struct StickyNote: Identifiable, Equatable {
-    var id = UUID()
-    var text = ""
-    var drawing = PKDrawing()
-    var handwritingEnabled = true
-    var offset = CGSize.zero
-    var size = CGSize(width: 210, height: 190)
-
-    static func == (lhs: StickyNote, rhs: StickyNote) -> Bool {
-        lhs.id == rhs.id
-            && lhs.text == rhs.text
-            && lhs.drawing.dataRepresentation() == rhs.drawing.dataRepresentation()
-            && lhs.handwritingEnabled == rhs.handwritingEnabled
-            && lhs.offset == rhs.offset
-            && lhs.size == rhs.size
-    }
-
-    init(saved: SavedStickyNote) {
-        id = saved.id
-        text = saved.text
-        drawing = (try? PKDrawing(data: saved.drawingData)) ?? PKDrawing()
-        handwritingEnabled = saved.handwritingEnabled
-        offset = CGSize(width: saved.offsetX, height: saved.offsetY)
-        size = CGSize(width: saved.width, height: saved.height)
-    }
-
-    init() { }
-
-    init(offset: CGSize) {
-        self.offset = offset
-    }
-
-    var saved: SavedStickyNote {
-        SavedStickyNote(
-            id: id,
-            text: text,
-            drawingData: drawing.dataRepresentation(),
-            handwritingEnabled: handwritingEnabled,
-            offsetX: offset.width,
-            offsetY: offset.height,
-            width: size.width,
-            height: size.height
-        )
-    }
-}
-
 private struct AnnotationSnapshot: Equatable {
     let drawing: PKDrawing
-    let stickyNotes: [StickyNote]
 
     static func == (lhs: AnnotationSnapshot, rhs: AnnotationSnapshot) -> Bool {
         lhs.drawing.dataRepresentation() == rhs.drawing.dataRepresentation()
-            && lhs.stickyNotes == rhs.stickyNotes
+    }
+}
+
+private struct DocumentContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 
@@ -100,12 +57,12 @@ private final class CanvasController: ObservableObject {
 
 struct PencilAnnotationView: View {
     let file: WorkspaceFile
-    let onSave: (Data, [SavedStickyNote]) -> Void
+    let onSave: (Data) -> Void
 
     @State private var drawing: PKDrawing
     @State private var mode: AnnotationMode = .highlight
     @State private var selectedColor: AnnotationColor = .yellow
-    @State private var stickyNotes: [StickyNote]
+    @State private var touchDrawingEnabled = false
     @State private var importError: String?
     @State private var isDeleteAllConfirmationPresented = false
     @State private var undoHistory: [AnnotationSnapshot] = []
@@ -114,33 +71,22 @@ struct PencilAnnotationView: View {
     @State private var drawingHistoryBaseline: AnnotationSnapshot?
     @StateObject private var canvasController = CanvasController()
     @State private var autosaveTask: Task<Void, Never>?
+    @State private var canvasHeight: CGFloat = 1400
 
-    private let pageHeight: CGFloat = 1400
-
-    init(file: WorkspaceFile, onSave: @escaping (Data, [SavedStickyNote]) -> Void) {
+    init(file: WorkspaceFile, onSave: @escaping (Data) -> Void) {
         self.file = file
         self.onSave = onSave
         let initialDrawing = (try? PKDrawing(data: file.drawingData)) ?? PKDrawing()
-        let initialStickyNotes = file.notes.map(StickyNote.init(saved:))
         _drawing = State(initialValue: initialDrawing)
-        _stickyNotes = State(initialValue: initialStickyNotes)
-        _historySnapshot = State(initialValue: AnnotationSnapshot(
-            drawing: initialDrawing,
-            stickyNotes: initialStickyNotes
-        ))
-    }
-
-    private var canvasHeight: CGFloat {
-        let nameHeight = CGFloat(max(file.name.count, 1)) * 30
-        return max(pageHeight, nameHeight + 1400)
+        _historySnapshot = State(initialValue: AnnotationSnapshot(drawing: initialDrawing))
     }
 
     private var currentSnapshot: AnnotationSnapshot {
-        AnnotationSnapshot(drawing: drawing, stickyNotes: stickyNotes)
+        AnnotationSnapshot(drawing: drawing)
     }
 
     private var hasAnnotations: Bool {
-        !drawing.strokes.isEmpty || !stickyNotes.isEmpty
+        !drawing.strokes.isEmpty
     }
 
     var body: some View {
@@ -164,10 +110,6 @@ struct PencilAnnotationView: View {
             recordHistoryChange()
             scheduleAutosave()
         }
-        .onChange(of: stickyNotes) { _ in
-            recordHistoryChange()
-            scheduleAutosave()
-        }
         .onDisappear { saveNow() }
         .confirmationDialog(
             "Delete all annotations?",
@@ -179,7 +121,7 @@ struct PencilAnnotationView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("This will remove all drawings and sticky notes from this file.")
+            Text("This will remove all drawings from this file.")
         }
         .alert(
             "Unable to read document",
@@ -199,23 +141,26 @@ struct PencilAnnotationView: View {
             ZStack(alignment: .topLeading) {
                 documentContent
                     .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(36)
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.preference(
+                                key: DocumentContentHeightKey.self,
+                                value: geometry.size.height
+                            )
+                        }
+                    }
 
                 PencilCanvas(
                     drawing: $drawing,
                     mode: mode,
                     color: selectedColor.color,
+                    touchDrawingEnabled: touchDrawingEnabled,
                     controller: canvasController
                 )
                 .frame(maxWidth: .infinity)
                 .frame(height: canvasHeight)
-                .allowsHitTesting(mode != .note)
-
-                stickyNotesOverlay
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { location in
-                addStickyNote(at: location)
             }
             .frame(maxWidth: .infinity)
             .frame(height: canvasHeight)
@@ -225,6 +170,9 @@ struct PencilAnnotationView: View {
             .shadow(color: .black.opacity(0.06), radius: 16, y: 6)
             .padding(.horizontal, 18)
             .padding(.vertical, 16)
+            .onPreferenceChange(DocumentContentHeightKey.self) { height in
+                canvasHeight = max(height, 1400)
+            }
         }
         .background(Color(uiColor: .secondarySystemBackground))
     }
@@ -232,29 +180,6 @@ struct PencilAnnotationView: View {
     private var canvasOverlay: some View {
         RoundedRectangle(cornerRadius: 18, style: .continuous)
             .stroke(Color.primary.opacity(0.07), lineWidth: 1)
-    }
-
-    private var stickyNotesOverlay: some View {
-        ForEach($stickyNotes) { $note in
-            StickyNoteCard(note: $note) {
-                removeStickyNote(note.id)
-            }
-        }
-    }
-
-    private func addStickyNote(at location: CGPoint) {
-        guard mode == .note else { return }
-        let offset = CGSize(
-            width: location.x - 48 - 105,
-            height: location.y - 120 - 95
-        )
-        stickyNotes.append(StickyNote(offset: offset))
-        scheduleAutosave()
-    }
-
-    private func removeStickyNote(_ id: UUID) {
-        stickyNotes.removeAll { $0.id == id }
-        scheduleAutosave()
     }
 
     private func recordHistoryChange() {
@@ -293,7 +218,6 @@ struct PencilAnnotationView: View {
         redoHistory.append(currentSnapshot)
         historySnapshot = previous
         drawing = previous.drawing
-        stickyNotes = previous.stickyNotes
         scheduleAutosave()
     }
 
@@ -302,18 +226,16 @@ struct PencilAnnotationView: View {
         undoHistory.append(currentSnapshot)
         historySnapshot = next
         drawing = next.drawing
-        stickyNotes = next.stickyNotes
         scheduleAutosave()
     }
 
     private func deleteAllAnnotations() {
         guard drawingHistoryBaseline == nil, hasAnnotations else { return }
-        let cleared = AnnotationSnapshot(drawing: PKDrawing(), stickyNotes: [])
+        let cleared = AnnotationSnapshot(drawing: PKDrawing())
         undoHistory.append(currentSnapshot)
         redoHistory.removeAll()
         historySnapshot = cleared
         drawing = cleared.drawing
-        stickyNotes = cleared.stickyNotes
         scheduleAutosave()
     }
 
@@ -369,6 +291,20 @@ struct PencilAnnotationView: View {
                 if mode == .highlight {
                     colorButtons
                 }
+                Button {
+                    touchDrawingEnabled.toggle()
+                } label: {
+                    Label(
+                        touchDrawingEnabled ? "Touch drawing" : "Touch scroll",
+                        systemImage: touchDrawingEnabled ? "hand.draw" : "hand.tap"
+                    )
+                }
+                .buttonStyle(.bordered)
+                .accessibilityHint(
+                    touchDrawingEnabled
+                        ? "Touch input draws annotations; turn off to scroll with touch"
+                        : "Touch input scrolls the document; turn on to draw with touch"
+                )
                 Rectangle()
                     .fill(Color.primary.opacity(0.12))
                     .frame(width: 1, height: 24)
@@ -385,7 +321,7 @@ struct PencilAnnotationView: View {
                 Label("Undo", systemImage: "arrow.uturn.backward")
             }
             .disabled(undoHistory.isEmpty || drawingHistoryBaseline != nil)
-            .accessibilityHint("Undo the most recent drawing or sticky note change")
+            .accessibilityHint("Undo the most recent drawing change")
 
             Button(action: redo) {
                 Label("Redo", systemImage: "arrow.uturn.forward")
@@ -400,7 +336,7 @@ struct PencilAnnotationView: View {
             }
             .disabled(!hasAnnotations || drawingHistoryBaseline != nil)
             .tint(.red)
-            .accessibilityHint("Delete all drawings and sticky notes in this file")
+            .accessibilityHint("Delete all drawings in this file")
         }
         .buttonStyle(.bordered)
         .fixedSize()
@@ -479,7 +415,7 @@ struct PencilAnnotationView: View {
 
     private func saveNow() {
         autosaveTask?.cancel()
-        onSave(drawing.dataRepresentation(), stickyNotes.map(\.saved))
+        onSave(drawing.dataRepresentation())
     }
 
     private func recognizeText(on page: PDFPage) throws -> String {
@@ -535,152 +471,11 @@ private struct PDFPageContent: View {
     }
 }
 
-private struct StickyNoteCard: View {
-    @Binding var note: StickyNote
-    let onDelete: () -> Void
-    @State private var dragStart = CGSize.zero
-    @State private var resizeStart: CGSize?
-    private let noteColor = Color(red: 1.0, green: 0.91, blue: 0.43)
-
-    var body: some View {
-        VStack(spacing: 6) {
-            noteHeader
-
-            if note.handwritingEnabled {
-                handwritingEditor
-            } else {
-                textEditor
-            }
-
-            resizeHandle
-        }
-        .padding(12)
-        .frame(width: note.size.width, height: note.size.height)
-        .background(noteColor)
-        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .stroke(Color.black.opacity(0.08), lineWidth: 1)
-        }
-        .shadow(color: .black.opacity(0.2), radius: 8, x: 2, y: 4)
-        .offset(x: 48 + note.offset.width, y: 120 + note.offset.height)
-    }
-
-    private var noteHeader: some View {
-        HStack {
-            Text("NOTE")
-                .font(.system(size: 10, weight: .bold, design: .rounded))
-                .tracking(1.2)
-                .foregroundStyle(.black.opacity(0.55))
-            Spacer()
-            handwritingToggleButton
-            deleteButton
-        }
-        .contentShape(Rectangle())
-        .gesture(makeDragGesture())
-    }
-
-    private var handwritingToggleButton: some View {
-        let iconName = note.handwritingEnabled
-            ? "keyboard"
-            : "pencil.tip.crop.circle"
-        let accessibilityLabel = note.handwritingEnabled
-            ? "Switch to typing"
-            : "Switch to handwriting"
-
-        return Button {
-            note.handwritingEnabled.toggle()
-        } label: {
-            Image(systemName: iconName)
-                .foregroundStyle(.black.opacity(0.65))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(accessibilityLabel)
-    }
-
-    private var deleteButton: some View {
-        Button(action: onDelete) {
-            Image(systemName: "xmark.circle.fill")
-                .foregroundStyle(.black.opacity(0.45))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Delete sticky note")
-    }
-
-    private func makeDragGesture() -> some Gesture {
-        DragGesture()
-            .onChanged { value in
-                updateDragOffset(value)
-            }
-            .onEnded { _ in
-                dragStart = note.offset
-            }
-    }
-
-    private func updateDragOffset(_ value: DragGesture.Value) {
-        let width = dragStart.width + value.translation.width
-        let height = dragStart.height + value.translation.height
-        note.offset = CGSize(width: width, height: height)
-    }
-
-    private var handwritingEditor: some View {
-        PencilCanvas(
-            drawing: $note.drawing,
-            mode: .handwriting,
-            color: .black,
-            controller: nil
-        )
-        .background(Color.white.opacity(0.35))
-        .clipShape(RoundedRectangle(cornerRadius: 3))
-        .accessibilityLabel("Handwriting area for sticky note")
-    }
-
-    private var textEditor: some View {
-        TextEditor(text: $note.text)
-            .font(.system(size: 16, weight: .light, design: .rounded))
-            .foregroundColor(.black)
-            .scrollContentBackground(.hidden)
-            .background(Color.clear)
-            .accessibilityLabel("Sticky note text")
-    }
-
-    private var resizeHandle: some View {
-        HStack {
-            Spacer()
-            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.black.opacity(0.55))
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
-                .gesture(makeResizeGesture())
-                .accessibilityLabel("Resize sticky note")
-        }
-    }
-
-    private func makeResizeGesture() -> some Gesture {
-        DragGesture()
-            .onChanged { value in
-                updateSize(value)
-            }
-            .onEnded { _ in
-                resizeStart = nil
-            }
-    }
-
-    private func updateSize(_ value: DragGesture.Value) {
-        let start = resizeStart ?? note.size
-        resizeStart = start
-
-        let width = max(150, start.width + value.translation.width)
-        let height = max(120, start.height + value.translation.height)
-        note.size = CGSize(width: width, height: height)
-    }
-}
-
 private struct PencilCanvas: UIViewRepresentable {
     @Binding var drawing: PKDrawing
     let mode: AnnotationMode
     let color: Color
+    let touchDrawingEnabled: Bool
     let controller: CanvasController?
 
     func makeUIView(context: Context) -> PKCanvasView {
@@ -688,12 +483,12 @@ private struct PencilCanvas: UIViewRepresentable {
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
         canvas.isScrollEnabled = false
-        canvas.drawingPolicy = .anyInput
         canvas.delegate = context.coordinator
         canvas.drawing = drawing
         canvas.alwaysBounceVertical = false
         canvas.alwaysBounceHorizontal = false
         controller?.canvasView = canvas
+        updateDrawingPolicy(on: canvas)
         updateTool(on: canvas)
         return canvas
     }
@@ -701,12 +496,16 @@ private struct PencilCanvas: UIViewRepresentable {
     func updateUIView(_ canvas: PKCanvasView, context: Context) {
         context.coordinator.parent = self
         if canvas.drawing != drawing { canvas.drawing = drawing }
-        canvas.isUserInteractionEnabled = mode != .note
         controller?.canvasView = canvas
+        updateDrawingPolicy(on: canvas)
         updateTool(on: canvas)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    private func updateDrawingPolicy(on canvas: PKCanvasView) {
+        canvas.drawingPolicy = touchDrawingEnabled ? .anyInput : .pencilOnly
+    }
 
     private func updateTool(on canvas: PKCanvasView) {
         switch mode {
@@ -724,8 +523,6 @@ private struct PencilCanvas: UIViewRepresentable {
             )
         case .selection:
             canvas.tool = PKLassoTool()
-        case .note:
-            break
         }
     }
 

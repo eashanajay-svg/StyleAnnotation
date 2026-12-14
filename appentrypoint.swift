@@ -8,21 +8,9 @@ struct WorkspaceFile: Codable, Identifiable {
     var name: String
     var storedFileName: String
     var drawingData: Data = PKDrawing().dataRepresentation()
-    var notes: [SavedStickyNote] = []
 
     var fileURL: URL { WorkspaceStore.filesDirectory.appendingPathComponent(storedFileName) }
     var isPDF: Bool { fileURL.pathExtension.lowercased() == "pdf" }
-}
-
-struct SavedStickyNote: Codable, Identifiable, Equatable {
-    var id: UUID = UUID()
-    var text = ""
-    var drawingData = PKDrawing().dataRepresentation()
-    var handwritingEnabled = true
-    var offsetX = 0.0
-    var offsetY = 0.0
-    var width = 210.0
-    var height = 190.0
 }
 
 struct Workspace: Codable, Identifiable {
@@ -103,11 +91,10 @@ final class WorkspaceStore: ObservableObject {
         persist()
     }
 
-    func saveAnnotations(drawingData: Data, notes: [SavedStickyNote], workspaceID: UUID, fileID: UUID) {
+    func saveAnnotations(drawingData: Data, workspaceID: UUID, fileID: UUID) {
         guard let workspaceIndex = workspaces.firstIndex(where: { $0.id == workspaceID }),
               let fileIndex = workspaces[workspaceIndex].files.firstIndex(where: { $0.id == fileID }) else { return }
         workspaces[workspaceIndex].files[fileIndex].drawingData = drawingData
-        workspaces[workspaceIndex].files[fileIndex].notes = notes
         persist()
     }
 
@@ -299,8 +286,8 @@ private struct WorkspaceDetailView: View {
                     List {
                         ForEach(workspace.files) { file in
                             NavigationLink {
-                                PencilAnnotationView(file: file) { drawing, notes in
-                                    store.saveAnnotations(drawingData: drawing, notes: notes, workspaceID: workspaceID, fileID: file.id)
+                                PencilAnnotationView(file: file) { drawing in
+                                    store.saveAnnotations(drawingData: drawing, workspaceID: workspaceID, fileID: file.id)
                                 }
                             } label: {
                                 Label {
