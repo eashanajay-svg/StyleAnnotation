@@ -147,13 +147,49 @@ struct AppearanceMenu: View {
 struct StyleAnnotationApp: App {
     @StateObject private var store = WorkspaceStore()
     @AppStorage("styleAnnotation.appearance") private var appearance = "light"
+    @State private var isSplashVisible = true
 
     var body: some Scene {
         WindowGroup {
-            WorkspaceHomeView()
-                .environmentObject(store)
-                .preferredColorScheme(appearance == "dark" ? .dark : .light)
+            ZStack {
+                WorkspaceHomeView()
+                    .environmentObject(store)
+
+                if isSplashVisible {
+                    StartupSplashView()
+                        .transition(.opacity)
+                        .zIndex(1)
+                }
+            }
+            .preferredColorScheme(appearance == "dark" ? .dark : .light)
+            .task {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                withAnimation(.easeOut(duration: 0.25)) {
+                    isSplashVisible = false
+                }
+            }
         }
+    }
+}
+
+private struct StartupSplashView: View {
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack {
+                Color(.systemBackground)
+
+                Image("SplashLogo")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(
+                        width: geometry.size.width / 3,
+                        height: geometry.size.height / 3
+                    )
+                    .accessibilityLabel("Loading")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .ignoresSafeArea()
     }
 }
 
