@@ -11,6 +11,7 @@
     ],
   },
   "files": [
+    { "path": "README.md", "target-membership": [ "StyleAnnotation/resources" ] },
     {
       "kind": "group",
       "path": "StyleAnnotationFiles",
@@ -23,7 +24,6 @@
         { "path": "drawingtool.swift", "target-membership": [ "StyleAnnotation/compile-sources" ] },
         { "path": "Final Logo Design.png", "target-membership": [ "StyleAnnotation/resources" ] },
         { "path": "PencilSelectionControls.swift", "target-membership": [ "StyleAnnotation/compile-sources" ] },
-        { "path": "README.md", "target-membership": [ "StyleAnnotation/resources" ] },
         { "path": "SplashScreenApp.swift", "target-membership": [ "StyleAnnotation/compile-sources" ] },
       ],
     }, {
