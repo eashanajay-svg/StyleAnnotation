@@ -1,20 +1,16 @@
 import SwiftUI
 
-@main
-struct SplashScreenApp: App {
-    var body: some Scene {
-        WindowGroup {
-            SplashHostView()
-        }
-    }
-}
-
-private struct SplashHostView: View {
+struct SplashHostView<Content: View>: View {
     @State private var isSplashVisible = true
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
 
     var body: some View {
         ZStack {
-            LoadedView()
+            content
 
             if isSplashVisible {
                 StartupSplashView()
@@ -28,13 +24,6 @@ private struct SplashHostView: View {
                 isSplashVisible = false
             }
         }
-    }
-}
-
-private struct LoadedView: View {
-    var body: some View {
-        Text("App loaded")
-            .font(.title)
     }
 }
 

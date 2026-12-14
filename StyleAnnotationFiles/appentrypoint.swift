@@ -8,9 +8,48 @@ struct WorkspaceFile: Codable, Identifiable {
     var name: String
     var storedFileName: String
     var drawingData: Data = PKDrawing().dataRepresentation()
+    var pageDrawings: [Int: Data] = [:]
 
     var fileURL: URL { WorkspaceStore.filesDirectory.appendingPathComponent(storedFileName) }
     var isPDF: Bool { fileURL.pathExtension.lowercased() == "pdf" }
+
+    var resolvedPageDrawings: [Int: Data] {
+        if !pageDrawings.isEmpty {
+            return pageDrawings
+        }
+        if !drawingData.isEmpty {
+            return [0: drawingData]
+        }
+        return [:]
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, storedFileName, drawingData, pageDrawings
+    }
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        storedFileName: String,
+        drawingData: Data = PKDrawing().dataRepresentation(),
+        pageDrawings: [Int: Data] = [:]
+    ) {
+        self.id = id
+        self.name = name
+        self.storedFileName = storedFileName
+        self.drawingData = drawingData
+        self.pageDrawings = pageDrawings
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try container.decode(String.self, forKey: .name)
+        storedFileName = try container.decode(String.self, forKey: .storedFileName)
+        drawingData = try container.decodeIfPresent(Data.self, forKey: .drawingData)
+            ?? PKDrawing().dataRepresentation()
+        pageDrawings = try container.decodeIfPresent([Int: Data].self, forKey: .pageDrawings) ?? [:]
+    }
 }
 
 struct Workspace: Codable, Identifiable {
@@ -91,12 +130,13 @@ final class WorkspaceStore: ObservableObject {
         persist()
     }
 
-    func saveAnnotations(drawingData: Data, workspaceID: UUID, fileID: UUID) {
-        guard let workspaceIndex = workspaces.firstIndex(where: { $0.id == workspaceID }),
-              let fileIndex = workspaces[workspaceIndex].files.firstIndex(where: { $0.id == fileID }) else { return }
-        workspaces[workspaceIndex].files[fileIndex].drawingData = drawingData
-        persist()
-    }
+    func saveAnnotations(pageDrawings: [Int: Data], workspaceID: UUID, fileID: UUID) {
+            guard let workspaceIndex = workspaces.firstIndex(where: { $0.id == workspaceID }),
+                  let fileIndex = workspaces[workspaceIndex].files.firstIndex(where: { $0.id == fileID }) else { return }
+            workspaces[workspaceIndex].files[fileIndex].pageDrawings = pageDrawings
+            workspaces[workspaceIndex].files[fileIndex].drawingData = pageDrawings[0] ?? PKDrawing().dataRepresentation()
+            persist()
+        }
 
     private func persist() -> Bool {
         guard let data = try? JSONEncoder().encode(workspaces) else { return false }
@@ -150,9 +190,11 @@ struct StyleAnnotationApp: App {
 
     var body: some Scene {
         WindowGroup {
-            WorkspaceHomeView()
-                .environmentObject(store)
-                .preferredColorScheme(appearance == "dark" ? .dark : .light)
+            SplashHostView {
+                WorkspaceHomeView()
+            }
+            .environmentObject(store)
+            .preferredColorScheme(appearance == "dark" ? .dark : .light)
         }
     }
 }
@@ -286,10 +328,10 @@ private struct WorkspaceDetailView: View {
                     List {
                         ForEach(workspace.files) { file in
                             NavigationLink {
-                                PencilAnnotationView(file: file) { drawing in
-                                    store.saveAnnotations(drawingData: drawing, workspaceID: workspaceID, fileID: file.id)
-                                }
-                            } label: {
+                                                            PencilAnnotationView(file: file) { pageDrawings in
+                                                                store.saveAnnotations(pageDrawings: pageDrawings, workspaceID: workspaceID, fileID: file.id)
+                                                            }
+                                                        } label: {
                                 Label {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(file.name).font(.headline)
