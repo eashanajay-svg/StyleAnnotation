@@ -9,7 +9,7 @@ Create, rename, and delete workspaces for classes, projects, or reading lists.
 Add one or more PDF or plain-text files to a workspace.
 PDF and text viewing: Read multi-page PDFs and plain-text documents in the annotation view. When a PDF page has no selectable text, the app attempts to recognize text with Apple Vision OCR.
 ### Annotation tools:
-Highlight with yellow, pink, blue, green, or purple.
+Highlight with yellow, pink, blue, green, or purple, or choose any hue and shade with the custom color picker.
 Write or draw with black ink.
 Use PencilKit’s lasso to select, move, and resize handwriting.
 Erase complete handwriting or highlight strokes with the vector eraser.
