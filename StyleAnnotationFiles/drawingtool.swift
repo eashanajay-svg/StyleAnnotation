@@ -894,6 +894,11 @@ private struct PagePencilCanvas: UIViewRepresentable {
         applyTool(to: canvas, coordinator: context.coordinator)
     }
 
+    static func dismantleUIView(_ uiView: PalmRejectingCanvasView, coordinator: Coordinator) {
+        uiView.delegate = nil
+        uiView.restoreAncestorScrollViews()
+    }
+
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
@@ -923,6 +928,7 @@ private struct PagePencilCanvas: UIViewRepresentable {
         }
     }
 
+    @MainActor
     final class Coordinator: NSObject, PKCanvasViewDelegate {
         var parent: PagePencilCanvas
         var lastCanvasData: Data?
@@ -936,17 +942,15 @@ private struct PagePencilCanvas: UIViewRepresentable {
 
         func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
             guard !isSyncingFromSwiftUI else { return }
-            (canvasView as? PalmRejectingCanvasView)?.setPencilToolActive(true)
-            DispatchQueue.main.async {
-                self.parent.onDrawingBegan()
+            Task { @MainActor [weak self] in
+                self?.parent.onDrawingBegan()
             }
         }
 
         func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
             guard !isSyncingFromSwiftUI else { return }
-            (canvasView as? PalmRejectingCanvasView)?.setPencilToolActive(false)
-            DispatchQueue.main.async {
-                self.parent.onDrawingEnded()
+            Task { @MainActor [weak self] in
+                self?.parent.onDrawingEnded()
             }
         }
 
@@ -957,14 +961,14 @@ private struct PagePencilCanvas: UIViewRepresentable {
             guard updatedData != lastCanvasData else { return }
             lastCanvasData = updatedData
 
-            DispatchQueue.main.async {
-                self.parent.drawing = updatedDrawing
+            Task { @MainActor [weak self] in
+                self?.parent.drawing = updatedDrawing
             }
         }
     }
 }
 
-/// Coordinates palm-rejection scroll locks across multiple visible page canvases sharing the same ScrollView.
+/// Coordinates temporary scroll locks across visible page canvases while Apple Pencil is actively annotating.
 @MainActor
 private final class ScrollViewPalmLockManager {
     static let shared = ScrollViewPalmLockManager()
@@ -983,19 +987,6 @@ private final class ScrollViewPalmLockManager {
         locksByScrollView[key] = entry
         if scrollView.panGestureRecognizer.isEnabled {
             scrollView.panGestureRecognizer.isEnabled = false
-        }
-        pruneDeallocated()
-    }
-
-    func unlock(_ scrollView: UIScrollView, holder: ObjectIdentifier) {
-        let key = ObjectIdentifier(scrollView)
-        guard var entry = locksByScrollView[key] else { return }
-        entry.holders.remove(holder)
-        if entry.holders.isEmpty {
-            locksByScrollView.removeValue(forKey: key)
-            entry.scrollView.value?.panGestureRecognizer.isEnabled = true
-        } else {
-            locksByScrollView[key] = entry
         }
         pruneDeallocated()
     }
@@ -1020,17 +1011,18 @@ private final class ScrollViewPalmLockManager {
     }
 }
 
-/// A passive gesture recognizer that detects Apple Pencil touches and broad resting-palm contacts
-/// without consuming or delaying touches for PencilKit or enclosing ScrollViews.
-private final class PalmRejectionMonitorRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
-    private let palmRadiusThreshold: CGFloat = 40
+/// Passive recognizer restricted strictly to Apple Pencil touches so direct finger touches
+/// are never intercepted, delayed, or mistaken for a palm.
+private final class PencilTouchObserverRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private static let pencilTouchType = NSNumber(value: UITouch.TouchType.pencil.rawValue)
     private var activePencilTouches: Set<ObjectIdentifier> = []
-    private var activePalmTouches: Set<ObjectIdentifier> = []
-    private let onTouchStateChange: (_ hasPencil: Bool, _ hasPalm: Bool) -> Void
+    private var isPencilActive = false
+    private let onPencilStateChange: (Bool) -> Void
 
-    init(onTouchStateChange: @escaping (_ hasPencil: Bool, _ hasPalm: Bool) -> Void) {
-        self.onTouchStateChange = onTouchStateChange
+    init(onPencilStateChange: @escaping (Bool) -> Void) {
+        self.onPencilStateChange = onPencilStateChange
         super.init(target: nil, action: nil)
+        allowedTouchTypes = [Self.pencilTouchType]
         cancelsTouchesInView = false
         delaysTouchesBegan = false
         delaysTouchesEnded = false
@@ -1047,75 +1039,80 @@ private final class PalmRejectionMonitorRecognizer: UIGestureRecognizer, UIGestu
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesBegan(touches, with: event)
-        for touch in touches {
-            let id = ObjectIdentifier(touch)
-            if touch.type == .pencil {
-                activePencilTouches.insert(id)
-            } else if touch.type == .direct && touch.majorRadius >= palmRadiusThreshold {
-                activePalmTouches.insert(id)
-            }
+        for touch in touches where touch.type == .pencil {
+            activePencilTouches.insert(ObjectIdentifier(touch))
         }
-        notifyChange()
+        syncPencilState(with: event)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesMoved(touches, with: event)
-        for touch in touches where touch.type == .direct {
-            if touch.majorRadius >= palmRadiusThreshold {
-                activePalmTouches.insert(ObjectIdentifier(touch))
-            }
-        }
-        notifyChange()
+        syncPencilState(with: event)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesEnded(touches, with: event)
-        removeTouches(touches)
+        finishTouches(touches, with: event)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesCancelled(touches, with: event)
-        removeTouches(touches)
+        finishTouches(touches, with: event)
     }
 
     override func reset() {
         super.reset()
         activePencilTouches.removeAll()
-        activePalmTouches.removeAll()
-        notifyChange()
+        setPencilActive(false)
     }
 
-    private func removeTouches(_ touches: Set<UITouch>) {
+    private func finishTouches(_ touches: Set<UITouch>, with event: UIEvent) {
         for touch in touches {
-            let id = ObjectIdentifier(touch)
-            activePencilTouches.remove(id)
-            activePalmTouches.remove(id)
+            activePencilTouches.remove(ObjectIdentifier(touch))
         }
-        notifyChange()
+        syncPencilState(with: event, excluding: touches)
+        if activePencilTouches.isEmpty {
+            state = .failed
+        }
     }
 
-    private func notifyChange() {
-        onTouchStateChange(!activePencilTouches.isEmpty, !activePalmTouches.isEmpty)
+    private func syncPencilState(with event: UIEvent?, excluding finishedTouches: Set<UITouch> = []) {
+        if let allTouches = event?.allTouches {
+            let livePencilIDs = Set(
+                allTouches.compactMap { touch -> ObjectIdentifier? in
+                    guard !finishedTouches.contains(touch),
+                          touch.type == .pencil,
+                          touch.phase == .began || touch.phase == .moved || touch.phase == .stationary else {
+                        return nil
+                    }
+                    return ObjectIdentifier(touch)
+                }
+            )
+            activePencilTouches.formIntersection(livePencilIDs)
+        }
+        setPencilActive(!activePencilTouches.isEmpty)
+    }
+
+    private func setPencilActive(_ active: Bool) {
+        guard active != isPencilActive else { return }
+        isPencilActive = active
+        onPencilStateChange(active)
     }
 }
 
-/// Restricts annotations to Apple Pencil while allowing direct finger touches to scroll or swipe
-/// enclosing ScrollViews and suppressing accidental scroll/swipe gestures from a resting palm.
+/// Allows direct finger touches to scroll/swipe enclosing SwiftUI ScrollViews freely while
+/// restricting annotations to Apple Pencil and suppressing accidental palm scrolling during strokes.
 private final class PalmRejectingCanvasView: PKCanvasView {
-    private static let nonPencilTouchTypes: [NSNumber] = [
-        NSNumber(value: UITouch.TouchType.direct.rawValue),
-        NSNumber(value: UITouch.TouchType.indirect.rawValue),
-        NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
-    ]
+    private static let pencilTouchType = NSNumber(value: UITouch.TouchType.pencil.rawValue)
 
     private let trackedScrollViews = NSHashTable<UIScrollView>.weakObjects()
-    private var isToolActive = false
     private var hasActivePencilTouch = false
-    private var hasActivePalmTouch = false
+    private var isDrawingGestureActive = false
     private var isScrollLocked = false
-    private var unlockWorkItem: DispatchWorkItem?
-    private lazy var palmMonitor = PalmRejectionMonitorRecognizer { [weak self] hasPencil, hasPalm in
-        self?.handleTouchStateChange(hasPencil: hasPencil, hasPalm: hasPalm)
+    private var isObservingResignActive = false
+    private var unlockTask: Task<Void, Never>?
+    private lazy var pencilObserver = PencilTouchObserverRecognizer { [weak self] isPencilActive in
+        self?.handlePencilTouchStateChange(isPencilActive)
     }
 
     private var holderID: ObjectIdentifier { ObjectIdentifier(self) }
@@ -1134,15 +1131,20 @@ private final class PalmRejectingCanvasView: PKCanvasView {
         backgroundColor = .clear
         isOpaque = false
         isScrollEnabled = false
+        delaysContentTouches = false
         alwaysBounceVertical = false
         alwaysBounceHorizontal = false
+        panGestureRecognizer.isEnabled = false
+        pinchGestureRecognizer?.isEnabled = false
         drawingPolicy = .pencilOnly
-        addGestureRecognizer(palmMonitor)
+        drawingGestureRecognizer.addTarget(self, action: #selector(handleDrawingGesture(_:)))
+        addGestureRecognizer(pencilObserver)
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil {
+            startObservingResignActiveIfNeeded()
             configureAncestorScrollViews()
         }
     }
@@ -1150,25 +1152,96 @@ private final class PalmRejectingCanvasView: PKCanvasView {
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
         if newWindow == nil {
+            stopObservingResignActive()
+            restoreAncestorScrollViews()
+        }
+    }
+
+    override func willMove(toSuperview newSuperview: UIView?) {
+        super.willMove(toSuperview: newSuperview)
+        if newSuperview == nil {
             restoreAncestorScrollViews()
         }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if panGestureRecognizer.isEnabled {
+            panGestureRecognizer.isEnabled = false
+        }
+        if pinchGestureRecognizer?.isEnabled == true {
+            pinchGestureRecognizer?.isEnabled = false
+        }
         configureAncestorScrollViews()
     }
 
-    func setPencilToolActive(_ active: Bool) {
-        isToolActive = active
-        updateScrollLock(useCooldownWhenUnlocking: !active)
+    func restoreAncestorScrollViews() {
+        unlockTask?.cancel()
+        unlockTask = nil
+        hasActivePencilTouch = false
+        isDrawingGestureActive = false
+        isScrollLocked = false
+        ScrollViewPalmLockManager.shared.releaseAll(for: holderID)
     }
 
-    private func handleTouchStateChange(hasPencil: Bool, hasPalm: Bool) {
-        let wasPencilActive = hasActivePencilTouch
-        hasActivePencilTouch = hasPencil
-        hasActivePalmTouch = hasPalm
-        updateScrollLock(useCooldownWhenUnlocking: wasPencilActive && !hasPencil)
+    @objc private func handleAppWillResignActive() {
+        restoreAncestorScrollViews()
+    }
+
+    @objc private func handleDrawingGesture(_ recognizer: UIGestureRecognizer) {
+        switch recognizer.state {
+        case .began, .changed:
+            isDrawingGestureActive = true
+        case .ended, .cancelled, .failed, .possible:
+            isDrawingGestureActive = false
+        @unknown default:
+            isDrawingGestureActive = false
+        }
+        updateScrollLock()
+    }
+
+    private func handlePencilTouchStateChange(_ isPencilActive: Bool) {
+        hasActivePencilTouch = isPencilActive
+        updateScrollLock()
+    }
+
+    private func updateScrollLock() {
+        let shouldLock = hasActivePencilTouch || isDrawingGestureActive
+
+        if shouldLock {
+            unlockTask?.cancel()
+            unlockTask = nil
+            setAncestorScrollingLocked(true)
+        } else if isScrollLocked {
+            unlockTask?.cancel()
+            unlockTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard !Task.isCancelled, let self else { return }
+                guard !self.hasActivePencilTouch && !self.isDrawingGestureActive else { return }
+                self.setAncestorScrollingLocked(false)
+            }
+        }
+    }
+
+    private func startObservingResignActiveIfNeeded() {
+        guard !isObservingResignActive else { return }
+        isObservingResignActive = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppWillResignActive),
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
+    }
+
+    private func stopObservingResignActive() {
+        guard isObservingResignActive else { return }
+        isObservingResignActive = false
+        NotificationCenter.default.removeObserver(
+            self,
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
     }
 
     private func configureAncestorScrollViews() {
@@ -1176,8 +1249,12 @@ private final class PalmRejectingCanvasView: PKCanvasView {
         while let current = ancestor {
             if let scrollView = current as? UIScrollView {
                 trackedScrollViews.add(scrollView)
-                if scrollView.panGestureRecognizer.allowedTouchTypes != Self.nonPencilTouchTypes {
-                    scrollView.panGestureRecognizer.allowedTouchTypes = Self.nonPencilTouchTypes
+                let currentTypes = scrollView.panGestureRecognizer.allowedTouchTypes
+                if currentTypes.contains(Self.pencilTouchType) {
+                    let filtered = currentTypes.filter { $0 != Self.pencilTouchType }
+                    if !filtered.isEmpty {
+                        scrollView.panGestureRecognizer.allowedTouchTypes = filtered
+                    }
                 }
                 if isScrollLocked {
                     ScrollViewPalmLockManager.shared.lock(scrollView, holder: holderID)
@@ -1187,51 +1264,16 @@ private final class PalmRejectingCanvasView: PKCanvasView {
         }
     }
 
-    private func updateScrollLock(useCooldownWhenUnlocking: Bool) {
-        let shouldLock = isToolActive || hasActivePencilTouch || hasActivePalmTouch
-
-        if shouldLock {
-            unlockWorkItem?.cancel()
-            unlockWorkItem = nil
-            setAncestorScrollingLocked(true)
-        } else if isScrollLocked {
-            if useCooldownWhenUnlocking {
-                unlockWorkItem?.cancel()
-                let workItem = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
-                    guard !self.isToolActive && !self.hasActivePencilTouch && !self.hasActivePalmTouch else { return }
-                    self.setAncestorScrollingLocked(false)
-                }
-                unlockWorkItem = workItem
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: workItem)
-            } else {
-                unlockWorkItem?.cancel()
-                unlockWorkItem = nil
-                setAncestorScrollingLocked(false)
-            }
-        }
-    }
-
     private func setAncestorScrollingLocked(_ locked: Bool) {
         guard locked != isScrollLocked else { return }
         isScrollLocked = locked
-        configureAncestorScrollViews()
-        for scrollView in trackedScrollViews.allObjects {
-            if locked {
+        if locked {
+            configureAncestorScrollViews()
+            for scrollView in trackedScrollViews.allObjects {
                 ScrollViewPalmLockManager.shared.lock(scrollView, holder: holderID)
-            } else {
-                ScrollViewPalmLockManager.shared.unlock(scrollView, holder: holderID)
             }
+        } else {
+            ScrollViewPalmLockManager.shared.releaseAll(for: holderID)
         }
-    }
-
-    private func restoreAncestorScrollViews() {
-        unlockWorkItem?.cancel()
-        unlockWorkItem = nil
-        isToolActive = false
-        hasActivePencilTouch = false
-        hasActivePalmTouch = false
-        isScrollLocked = false
-        ScrollViewPalmLockManager.shared.releaseAll(for: holderID)
     }
 }
