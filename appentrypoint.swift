@@ -1,9 +1,11 @@
+// xcode: set sdk=iOS
+
 import Combine
 import SwiftUI
 import PencilKit
 import UniformTypeIdentifiers
 
-struct WorkspaceFile: Codable, Identifiable {
+struct WorkspaceFile: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
     var name: String
     var storedFileName: String
@@ -25,7 +27,7 @@ struct SavedStickyNote: Codable, Identifiable, Equatable {
     var height = 190.0
 }
 
-struct Workspace: Codable, Identifiable {
+struct Workspace: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
     var name: String
     var files: [WorkspaceFile] = []
@@ -138,18 +140,25 @@ struct AppearanceMenu: View {
     var body: some View {
         Menu {
             Button {
-                appearance = "light"
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) { appearance = "light" }
             } label: {
                 Label("Light mode", systemImage: appearance == "light" ? "checkmark.circle.fill" : "sun.max")
             }
             Button {
-                appearance = "dark"
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) { appearance = "dark" }
             } label: {
                 Label("Dark mode", systemImage: appearance == "dark" ? "checkmark.circle.fill" : "moon")
             }
         } label: {
-            Label("Appearance", systemImage: appearance == "dark" ? "moon.fill" : "sun.max.fill")
-                .labelStyle(.iconOnly)
+            ZStack {
+                Circle()
+                    .fill(.regularMaterial)
+                    .frame(width: 34, height: 34)
+                Image(systemName: appearance == "dark" ? "moon.fill" : "sun.max.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.tint)
+                    .symbolEffect(.bounce, value: appearance)
+            }
         }
         .accessibilityLabel("Choose light or dark appearance")
         .accessibilityHint("Changes the app appearance and saves your choice")
@@ -175,6 +184,7 @@ private struct WorkspaceHomeView: View {
     @State private var isCreatingWorkspace = false
     @State private var newWorkspaceName = ""
     @State private var workspacePendingDeletion: Workspace?
+    @State private var workspacePendingRename: Workspace?
 
     private var isDeleteConfirmationPresented: Binding<Bool> {
         Binding(
@@ -200,24 +210,38 @@ private struct WorkspaceHomeView: View {
                         ForEach(store.workspaces) { workspace in
                             NavigationLink(value: workspace.id) {
                                 HStack(spacing: 14) {
-                                    Image(systemName: "folder.fill")
-                                        .font(.title2)
-                                        .foregroundStyle(.tint)
-                                        .frame(width: 34)
-                                    VStack(alignment: .leading, spacing: 4) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(.tint.opacity(0.12))
+                                            .frame(width: 46, height: 46)
+                                        Image(systemName: "folder.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(.tint)
+                                            .symbolRenderingMode(.hierarchical)
+                                    }
+                                    VStack(alignment: .leading, spacing: 5) {
                                         Text(workspace.name).font(.headline)
-                                        Text("\(workspace.files.count) \(workspace.files.count == 1 ? "file" : "files")")
+                                        let fileCount = workspace.files.count
+                                        let fileLabel = fileCount == 1 ? "file" : "files"
+                                        Text("\(fileCount) \(fileLabel)")
                                             .font(.subheadline).foregroundStyle(.secondary)
                                     }
                                     Spacer()
-                                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.tertiary)
                                 }
-                                .padding(.vertical, 6)
+                                .padding(.vertical, 8)
                             }
+                            .listRowBackground(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .fill(.regularMaterial)
+                                    .padding(.vertical, 3)
+                            )
                             .contextMenu {
                                 Button("Rename", systemImage: "pencil") {
                                     newWorkspaceName = workspace.name
-                                    isCreatingWorkspace = true
+                                    workspacePendingRename = workspace
                                 }
                                 Button("Delete", systemImage: "trash", role: .destructive) {
                                     workspacePendingDeletion = workspace
@@ -229,8 +253,15 @@ private struct WorkspaceHomeView: View {
                                 }
                             }
                         }
+                        .onDelete { offsets in
+                            if let index = offsets.first {
+                                workspacePendingDeletion = store.workspaces[index]
+                            }
+                        }
                     }
                     .listStyle(.insetGrouped)
+                    .scrollContentBackground(.hidden)
+                    .animation(.spring(response: 0.38, dampingFraction: 0.78), value: store.workspaces)
                 }
             }
             .navigationTitle("StyleAnnotation")
@@ -248,12 +279,23 @@ private struct WorkspaceHomeView: View {
                     .accessibilityHint("Create a named workspace for your documents")
                 }
             }
-            .alert("New workspace", isPresented: $isCreatingWorkspace) {
+            .alert(workspacePendingRename == nil ? "New workspace" : "Rename workspace", isPresented: Binding(
+                get: { isCreatingWorkspace || workspacePendingRename != nil },
+                set: { if !$0 { isCreatingWorkspace = false; workspacePendingRename = nil } }
+            )) {
                 TextField("Workspace name", text: $newWorkspaceName)
                 Button("Cancel", role: .cancel) { }
-                Button("Save") { store.createWorkspace(named: newWorkspaceName) }
+                Button(workspacePendingRename == nil ? "Create" : "Rename") {
+                    if let workspacePendingRename {
+                        store.renameWorkspace(workspacePendingRename.id, to: newWorkspaceName)
+                        self.workspacePendingRename = nil
+                    } else {
+                        store.createWorkspace(named: newWorkspaceName)
+                        isCreatingWorkspace = false
+                    }
+                }
             } message: {
-                Text("Give this workspace a name you can recognize later.")
+                Text(workspacePendingRename == nil ? "Give this workspace a name you can recognize later." : "Enter a new name for this workspace.")
             }
             .confirmationDialog(
                 "Delete workspace?",
@@ -272,6 +314,7 @@ private struct WorkspaceHomeView: View {
                 Text("This permanently deletes the workspace and its stored files. This action cannot be undone.")
             }
         }
+        .background(AppCanvasBackground())
     }
 }
 
@@ -304,25 +347,39 @@ private struct WorkspaceDetailView: View {
                                 }
                             } label: {
                                 Label {
-                                    VStack(alignment: .leading, spacing: 4) {
+                                    VStack(alignment: .leading, spacing: 5) {
                                         Text(file.name).font(.headline)
-                                        Text(file.isPDF ? "PDF · annotations autosave" : "Text · annotations autosave")
+                                        Text(file.isPDF ? "PDF  ·  Annotations autosave" : "Text  ·  Annotations autosave")
                                             .font(.caption).foregroundStyle(.secondary)
                                     }
                                 } icon: {
-                                    Image(systemName: file.isPDF ? "doc.richtext" : "doc.text")
-                                        .foregroundStyle(.tint)
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(file.isPDF ? Color.red.opacity(0.10) : Color.indigo.opacity(0.10))
+                                            .frame(width: 44, height: 44)
+                                        Image(systemName: file.isPDF ? "doc.richtext" : "doc.text")
+                                            .font(.title3.weight(.semibold))
+                                            .foregroundStyle(file.isPDF ? .red : .indigo)
+                                    }
                                 }
-                                .padding(.vertical, 5)
+                                .padding(.vertical, 7)
                             }
+                            .listRowBackground(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .fill(.regularMaterial)
+                                    .padding(.vertical, 3)
+                            )
                         }
                     }
                     .listStyle(.insetGrouped)
+                    .scrollContentBackground(.hidden)
+                    .animation(.spring(response: 0.38, dampingFraction: 0.78), value: workspace.files)
                 }
             } else {
                 ContentUnavailableView("Workspace not found", systemImage: "folder.badge.questionmark")
             }
         }
+        .background(AppCanvasBackground())
         .navigationTitle(workspace?.name ?? "Workspace")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -348,5 +405,54 @@ private struct WorkspaceDetailView: View {
         } message: {
             Text(importError ?? "Please choose a readable PDF or text file.")
         }
+    }
+}
+
+/// Soft background used throughout the app.
+struct AppCanvasBackground: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: colorScheme == .dark
+                    ? [Color(red: 0.07, green: 0.08, blue: 0.16), Color(red: 0.12, green: 0.10, blue: 0.20)]
+                    : [Color(red: 0.94, green: 0.96, blue: 1.0), Color(red: 0.91, green: 0.88, blue: 0.98)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            Circle()
+                .fill(Color.indigo.opacity(0.12))
+                .frame(width: 260, height: 260)
+                .offset(x: 170, y: -360)
+                .blur(radius: 18)
+
+            Circle()
+                .fill(Color.cyan.opacity(0.10))
+                .frame(width: 220, height: 220)
+                .offset(x: -190, y: 380)
+                .blur(radius: 16)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+struct AppCardModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(16)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.08), radius: 16, x: 0, y: 8)
+    }
+}
+
+extension View {
+    func appCard() -> some View {
+        modifier(AppCardModifier())
     }
 }

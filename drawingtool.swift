@@ -121,7 +121,9 @@ struct PencilAnnotationView: View {
         self.file = file
         self.onSave = onSave
         let initialDrawing = (try? PKDrawing(data: file.drawingData)) ?? PKDrawing()
-        let initialStickyNotes = file.notes.map(StickyNote.init(saved:))
+        let initialStickyNotes = file.notes.map { savedNote in
+            StickyNote(saved: savedNote)
+        }
         _drawing = State(initialValue: initialDrawing)
         _stickyNotes = State(initialValue: initialStickyNotes)
         _historySnapshot = State(initialValue: AnnotationSnapshot(
@@ -160,11 +162,11 @@ struct PencilAnnotationView: View {
             canvasController.onDrawingBegan = { beginDrawingHistoryGroup() }
             canvasController.onDrawingEnded = { finishDrawingHistoryGroup() }
         }
-        .onChange(of: drawing) { _ in
+        .onChange(of: drawing) { _, _ in
             recordHistoryChange()
             scheduleAutosave()
         }
-        .onChange(of: stickyNotes) { _ in
+        .onChange(of: stickyNotes) { _, _ in
             recordHistoryChange()
             scheduleAutosave()
         }
@@ -215,31 +217,24 @@ struct PencilAnnotationView: View {
             }
             .contentShape(Rectangle())
             .onTapGesture { location in
-                addStickyNote(at: location)
+                guard mode == .note else { return }
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.72)) {
+                    addStickyNote(at: location)
+                }
             }
             .frame(maxWidth: .infinity)
             .frame(height: canvasHeight)
-            .background(Color(uiColor: .systemBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(uiColor: .systemBackground))
+            )
             .overlay(canvasOverlay)
-            .shadow(color: .black.opacity(0.06), radius: 16, y: 6)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 16)
+            .shadow(color: .black.opacity(colorSchemeOpacity), radius: 18, y: 7)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
         }
+        .scrollIndicators(.hidden)
         .background(Color(uiColor: .secondarySystemBackground))
-    }
-
-    private var canvasOverlay: some View {
-        RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .stroke(Color.primary.opacity(0.07), lineWidth: 1)
-    }
-
-    private var stickyNotesOverlay: some View {
-        ForEach($stickyNotes) { $note in
-            StickyNoteCard(note: $note) {
-                removeStickyNote(note.id)
-            }
-        }
     }
 
     private func addStickyNote(at location: CGPoint) {
@@ -260,12 +255,10 @@ struct PencilAnnotationView: View {
     private func recordHistoryChange() {
         let snapshot = currentSnapshot
         guard snapshot != historySnapshot else { return }
-
         if drawingHistoryBaseline != nil {
             historySnapshot = snapshot
             return
         }
-
         undoHistory.append(historySnapshot)
         redoHistory.removeAll()
         historySnapshot = snapshot
@@ -290,30 +283,36 @@ struct PencilAnnotationView: View {
 
     private func undo() {
         guard drawingHistoryBaseline == nil, let previous = undoHistory.popLast() else { return }
-        redoHistory.append(currentSnapshot)
-        historySnapshot = previous
-        drawing = previous.drawing
-        stickyNotes = previous.stickyNotes
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+            redoHistory.append(currentSnapshot)
+            historySnapshot = previous
+            drawing = previous.drawing
+            stickyNotes = previous.stickyNotes
+        }
         scheduleAutosave()
     }
 
     private func redo() {
         guard drawingHistoryBaseline == nil, let next = redoHistory.popLast() else { return }
-        undoHistory.append(currentSnapshot)
-        historySnapshot = next
-        drawing = next.drawing
-        stickyNotes = next.stickyNotes
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+            undoHistory.append(currentSnapshot)
+            historySnapshot = next
+            drawing = next.drawing
+            stickyNotes = next.stickyNotes
+        }
         scheduleAutosave()
     }
 
     private func deleteAllAnnotations() {
         guard drawingHistoryBaseline == nil, hasAnnotations else { return }
         let cleared = AnnotationSnapshot(drawing: PKDrawing(), stickyNotes: [])
-        undoHistory.append(currentSnapshot)
-        redoHistory.removeAll()
-        historySnapshot = cleared
-        drawing = cleared.drawing
-        stickyNotes = cleared.stickyNotes
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+            undoHistory.append(currentSnapshot)
+            redoHistory.removeAll()
+            historySnapshot = cleared
+            drawing = cleared.drawing
+            stickyNotes = cleared.stickyNotes
+        }
         scheduleAutosave()
     }
 
@@ -329,7 +328,7 @@ struct PencilAnnotationView: View {
     }
 
     private func pdfContent(_ document: PDFDocument) -> some View {
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: 18) {
             ForEach(0..<document.pageCount, id: \.self) { index in
                 if let page = document.page(at: index) {
                     PDFPageContent(page: page, pageNumber: index + 1, recognizeText: recognizeText)
@@ -362,82 +361,116 @@ struct PencilAnnotationView: View {
         }
     }
 
-    private var toolbar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 14) {
-                modeButtons
-                if mode == .highlight {
-                    colorButtons
+    private var colorSchemeOpacity: Double { 0.09 }
+
+    private var canvasOverlay: some View {
+        RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+    }
+
+    private var stickyNotesOverlay: some View {
+        ForEach($stickyNotes) { $note in
+            StickyNoteCard(note: $note) {
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+                    removeStickyNote(note.id)
                 }
-                Rectangle()
-                    .fill(Color.primary.opacity(0.12))
-                    .frame(width: 1, height: 24)
-                historyButtons
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .transition(.scale(scale: 0.86).combined(with: .opacity))
         }
     }
 
+    private var toolbar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                modeButtons
+                if mode == .highlight {
+                    colorButtons
+                        .transition(.asymmetric(insertion: .move(edge: .leading).combined(with: .opacity), removal: .opacity))
+                }
+                Rectangle()
+                    .fill(Color.primary.opacity(0.10))
+                    .frame(width: 1, height: 28)
+                historyButtons
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+        }
+        .background(.regularMaterial)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.primary.opacity(0.06)).frame(height: 1)
+        }
+        .animation(.spring(response: 0.34, dampingFraction: 0.82), value: mode)
+    }
+
     private var historyButtons: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Button(action: undo) {
                 Label("Undo", systemImage: "arrow.uturn.backward")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 40, height: 36)
             }
             .disabled(undoHistory.isEmpty || drawingHistoryBaseline != nil)
-            .accessibilityHint("Undo the most recent drawing or sticky note change")
 
             Button(action: redo) {
                 Label("Redo", systemImage: "arrow.uturn.forward")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 40, height: 36)
             }
             .disabled(redoHistory.isEmpty || drawingHistoryBaseline != nil)
-            .accessibilityHint("Redo the most recently undone change")
 
             Button {
                 isDeleteAllConfirmationPresented = true
             } label: {
                 Label("Delete All", systemImage: "trash")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 40, height: 36)
             }
             .disabled(!hasAnnotations || drawingHistoryBaseline != nil)
             .tint(.red)
-            .accessibilityHint("Delete all drawings and sticky notes in this file")
         }
         .buttonStyle(.bordered)
         .fixedSize()
     }
 
     private var modeButtons: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             ForEach(AnnotationMode.allCases, id: \.self) { tool in
                 modeButton(tool)
             }
         }
+        .padding(3)
+        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func modeButton(_ tool: AnnotationMode) -> some View {
         Button {
-            mode = tool
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { mode = tool }
         } label: {
             modeButtonLabel(tool)
         }
         .buttonStyle(.plain)
-        .accessibilityHint(tool == .selection
-            ? "Use the PencilKit lasso to select, move, or resize handwriting"
-            : "Switch to the \(tool.rawValue.lowercased()) annotation tool")
     }
 
     private func modeButtonLabel(_ tool: AnnotationMode) -> some View {
         let isSelected = mode == tool
         return Label(tool.rawValue, systemImage: tool.symbol)
-            .font(.system(size: 14, weight: .medium))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .labelStyle(.iconOnly)
+            .font(.system(size: 15, weight: .semibold))
+            .frame(width: 42, height: 36)
+            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(.background)
+                        .shadow(color: .black.opacity(0.10), radius: 4, y: 2)
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .animation(.spring(response: 0.28, dampingFraction: 0.78), value: mode)
     }
 
     private var colorButtons: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
             ForEach(AnnotationColor.allCases) { annotationColor in
                 colorButton(annotationColor)
             }
@@ -446,26 +479,26 @@ struct PencilAnnotationView: View {
 
     private func colorButton(_ annotationColor: AnnotationColor) -> some View {
         Button {
-            selectedColor = annotationColor
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) { selectedColor = annotationColor }
         } label: {
-            colorButtonLabel(annotationColor)
+            ZStack {
+                Circle()
+                    .fill(annotationColor.color)
+                    .frame(width: 24, height: 24)
+                if selectedColor == annotationColor {
+                    Circle()
+                        .strokeBorder(.white, lineWidth: 2)
+                        .frame(width: 18, height: 18)
+                    Circle()
+                        .strokeBorder(Color.primary.opacity(0.72), lineWidth: 1.5)
+                        .frame(width: 29, height: 29)
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .frame(width: 32, height: 36)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(annotationColor.rawValue) highlight")
-    }
-
-    private func colorButtonLabel(_ annotationColor: AnnotationColor) -> some View {
-        let isSelected = selectedColor == annotationColor
-        let strokeOpacity = isSelected ? 0.8 : 0.15
-        let strokeWidth: CGFloat = isSelected ? 2 : 1
-
-        return Circle()
-            .fill(annotationColor.color)
-            .frame(width: 22, height: 22)
-            .overlay {
-                Circle()
-                    .stroke(Color.primary.opacity(strokeOpacity), lineWidth: strokeWidth)
-            }
     }
 
     private func scheduleAutosave() {
@@ -516,8 +549,12 @@ private struct PDFPageContent: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(18)
-        .background(Color(uiColor: .secondarySystemBackground).opacity(0.55))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.035), radius: 8, y: 3)
     }
 
     private func attributedText(_ text: String) -> some View {
@@ -556,13 +593,14 @@ private struct StickyNoteCard: View {
         }
         .padding(12)
         .frame(width: note.size.width, height: note.size.height)
-        .background(noteColor)
-        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .background(noteColor.gradient, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .stroke(Color.black.opacity(0.08), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.white.opacity(0.45), lineWidth: 1)
         }
-        .shadow(color: .black.opacity(0.2), radius: 8, x: 2, y: 4)
+        .shadow(color: .black.opacity(0.16), radius: 12, x: 0, y: 7)
+        .scaleEffect(dragStart == .zero ? 1 : 1.01)
+        .animation(.spring(response: 0.28, dampingFraction: 0.76), value: dragStart)
         .offset(x: 48 + note.offset.width, y: 120 + note.offset.height)
     }
 
@@ -589,7 +627,9 @@ private struct StickyNoteCard: View {
             : "Switch to handwriting"
 
         return Button {
-            note.handwritingEnabled.toggle()
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                note.handwritingEnabled.toggle()
+            }
         } label: {
             Image(systemName: iconName)
                 .foregroundStyle(.black.opacity(0.65))
@@ -630,9 +670,13 @@ private struct StickyNoteCard: View {
             color: .black,
             controller: nil
         )
-        .background(Color.white.opacity(0.35))
-        .clipShape(RoundedRectangle(cornerRadius: 3))
-        .accessibilityLabel("Handwriting area for sticky note")
+        .background(Color.white.opacity(0.32))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(.black.opacity(0.06), lineWidth: 1)
+        }
+
     }
 
     private var textEditor: some View {

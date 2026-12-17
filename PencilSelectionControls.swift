@@ -13,21 +13,30 @@ struct PencilSelectionControls: View {
     var body: some View {
         HStack(spacing: 8) {
             Button {
-                isSelecting.toggle()
-                guard let canvas = canvas() else { return }
-                canvas.tool = isSelecting
-                    ? PKLassoTool()
-                    : PKInkingTool(.pencil, color: .black, width: 2.2)
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+                    isSelecting.toggle()
+                    guard let canvas = canvas() else { return }
+                    canvas.tool = isSelecting
+                        ? PKLassoTool()
+                        : PKInkingTool(.pencil, color: .black, width: 2.2)
+                }
             } label: {
-                Label(isSelecting ? "Done" : "Select", systemImage: "lasso")
+                Label(isSelecting ? "Done" : "Select", systemImage: isSelecting ? "checkmark" : "lasso")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 40, height: 36)
             }
-            .accessibilityHint("Select handwritten strokes to move or resize them")
+            .buttonStyle(.borderedProminent)
+            .tint(isSelecting ? .green : .accentColor)
 
             if isSelecting {
                 Button(role: .destructive, action: onDelete) {
                     Label("Delete Selection", systemImage: "trash")
+                        .labelStyle(.iconOnly)
+                        .frame(width: 40, height: 36)
                 }
-                .accessibilityHint("Delete the currently selected handwritten strokes")
+                .buttonStyle(.bordered)
+                .tint(.red)
+                .transition(.scale.combined(with: .opacity))
             }
         }
     }
