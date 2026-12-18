@@ -908,28 +908,44 @@ private struct PagePencilCanvas: UIViewRepresentable {
     }
 
     private func applyTool(to canvas: PalmRejectingCanvasView, coordinator: Coordinator) {
-        if coordinator.lastMode != mode || coordinator.lastColor != color {
-            switch mode {
-            case .highlight:
-                canvas.tool = PKInkingTool(
-                    .marker,
-                    color: UIColor(color).withAlphaComponent(0.52),
-                    width: 24
-                )
-            case .handwriting:
-                canvas.tool = PKInkingTool(
-                    .pencil,
-                    color: UIColor.black.withAlphaComponent(0.88),
-                    width: 2.2
-                )
-            case .selection:
-                canvas.tool = PKLassoTool()
-            case .eraser:
-                canvas.tool = PKEraserTool(.vector)
-            }
-            coordinator.lastMode = mode
-            coordinator.lastColor = color
+        let canvasToolMatchesMode: Bool
+        switch mode {
+        case .highlight:
+            canvasToolMatchesMode = (canvas.tool as? PKInkingTool)?.inkType == .marker
+        case .handwriting:
+            canvasToolMatchesMode = (canvas.tool as? PKInkingTool)?.inkType == .pencil
+        case .selection:
+            canvasToolMatchesMode = canvas.tool is PKLassoTool
+        case .eraser:
+            canvasToolMatchesMode = canvas.tool is PKEraserTool
         }
+
+        guard coordinator.lastMode != mode
+                || coordinator.lastColor != color
+                || !canvasToolMatchesMode else {
+            return
+        }
+
+        switch mode {
+        case .highlight:
+            canvas.tool = PKInkingTool(
+                .marker,
+                color: UIColor(color).withAlphaComponent(0.52),
+                width: 24
+            )
+        case .handwriting:
+            canvas.tool = PKInkingTool(
+                .pencil,
+                color: UIColor.black.withAlphaComponent(0.88),
+                width: 2.2
+            )
+        case .selection:
+            canvas.tool = PKLassoTool()
+        case .eraser:
+            canvas.tool = PKEraserTool(.vector)
+        }
+        coordinator.lastMode = mode
+        coordinator.lastColor = color
     }
 
     @MainActor
