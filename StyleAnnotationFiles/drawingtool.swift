@@ -874,6 +874,7 @@ private struct PagePencilCanvas: UIViewRepresentable {
         context.coordinator.isSyncingFromSwiftUI = true
         canvas.drawing = drawing
         context.coordinator.lastCanvasData = initialData
+        context.coordinator.lastParentData = initialData
         context.coordinator.isSyncingFromSwiftUI = false
 
         applyTool(to: canvas, coordinator: context.coordinator)
@@ -884,11 +885,14 @@ private struct PagePencilCanvas: UIViewRepresentable {
         context.coordinator.parent = self
 
         let incomingData = drawing.dataRepresentation()
-        if incomingData != context.coordinator.lastCanvasData {
-            context.coordinator.isSyncingFromSwiftUI = true
-            canvas.drawing = drawing
-            context.coordinator.lastCanvasData = incomingData
-            context.coordinator.isSyncingFromSwiftUI = false
+        if incomingData != context.coordinator.lastParentData {
+            context.coordinator.lastParentData = incomingData
+            if incomingData != context.coordinator.lastCanvasData {
+                context.coordinator.isSyncingFromSwiftUI = true
+                canvas.drawing = drawing
+                context.coordinator.lastCanvasData = incomingData
+                context.coordinator.isSyncingFromSwiftUI = false
+            }
         }
 
         applyTool(to: canvas, coordinator: context.coordinator)
@@ -932,6 +936,7 @@ private struct PagePencilCanvas: UIViewRepresentable {
     final class Coordinator: NSObject, PKCanvasViewDelegate {
         var parent: PagePencilCanvas
         var lastCanvasData: Data?
+        var lastParentData: Data?
         var isSyncingFromSwiftUI = false
         var lastMode: AnnotationMode?
         var lastColor: Color?
