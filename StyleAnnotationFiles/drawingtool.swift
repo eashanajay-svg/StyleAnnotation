@@ -149,6 +149,9 @@ struct PencilAnnotationView: View {
 
     @AppStorage("styleAnnotation.readingLayout") private var layoutMode: ReadingLayoutMode = .vertical
     @State private var pageDrawings: [Int: PKDrawing]
+    // Explicit signal for live PencilKit canvases: Delete All must reset their
+    // internal drawing state, not merely clear the parent dictionary.
+    @State private var drawingResetGeneration = 0
     @State private var pages: [DocumentPage] = []
     @State private var isLoadingDocument = true
     @State private var isDocumentUnreadable = false
@@ -363,6 +366,7 @@ struct PencilAnnotationView: View {
             .overlay {
                 PagePencilCanvas(
                     drawing: drawingBinding(for: page.index),
+                    drawingResetGeneration: drawingResetGeneration,
                     mode: mode,
                     color: selectedColor,
                     strokeWeight: selectedStrokeWeightValue,
@@ -452,6 +456,9 @@ struct PencilAnnotationView: View {
         undoHistory.append(currentSnapshot)
         redoHistory.removeAll()
         historySnapshot = cleared
+        // Invalidate queued canvas-to-SwiftUI updates and explicitly tell every
+        // mounted page canvas to replace its internal drawing with an empty one.
+        drawingResetGeneration &+= 1
         pageDrawings = [:]
         scheduleAutosave()
     }
@@ -956,6 +963,7 @@ private struct HighlightColorPicker: View {
 
 private struct PagePencilCanvas: UIViewRepresentable {
     @Binding var drawing: PKDrawing
+    let drawingResetGeneration: Int
     let mode: AnnotationMode
     let color: Color
     let strokeWeight: StrokeWeight
@@ -971,6 +979,7 @@ private struct PagePencilCanvas: UIViewRepresentable {
         canvas.drawing = drawing
         context.coordinator.lastCanvasData = initialData
         context.coordinator.lastParentData = initialData
+        context.coordinator.lastDrawingResetGeneration = drawingResetGeneration
         context.coordinator.isSyncingFromSwiftUI = false
 
         applyTool(to: canvas, coordinator: context.coordinator)
@@ -981,9 +990,23 @@ private struct PagePencilCanvas: UIViewRepresentable {
         context.coordinator.parent = self
 
         let incomingData = drawing.dataRepresentation()
-        if incomingData != context.coordinator.lastParentData {
-            // A parent-side edit (undo, redo, erase propagation, or Delete All)
-            // supersedes any delegate update that has not reached the binding yet.
+        let didRequestFullReset =
+            context.coordinator.lastDrawingResetGeneration != drawingResetGeneration
+
+        if didRequestFullReset {
+            // Delete All is an explicit command, not an ordinary data diff.
+            // Force the PKCanvasView to clear even when its cached serialized
+            // state happens to compare equal to the incoming empty drawing.
+            context.coordinator.invalidatePendingDrawingUpdates()
+            context.coordinator.isSyncingFromSwiftUI = true
+            canvas.drawing = drawing
+            context.coordinator.lastCanvasData = incomingData
+            context.coordinator.lastParentData = incomingData
+            context.coordinator.lastDrawingResetGeneration = drawingResetGeneration
+            context.coordinator.isSyncingFromSwiftUI = false
+        } else if incomingData != context.coordinator.lastParentData {
+            // A parent-side edit (undo, redo, or erase propagation) supersedes
+            // any delegate update that has not reached the binding yet.
             context.coordinator.invalidatePendingDrawingUpdates()
             context.coordinator.lastParentData = incomingData
             if incomingData != context.coordinator.lastCanvasData {
@@ -1054,6 +1077,7 @@ private struct PagePencilCanvas: UIViewRepresentable {
         var parent: PagePencilCanvas
         var lastCanvasData: Data?
         var lastParentData: Data?
+        var lastDrawingResetGeneration: Int?
         var isSyncingFromSwiftUI = false
         // Delegate callbacks can arrive in quick succession while SwiftUI is also
         // replacing drawings (notably after Delete All). Only the newest pending
