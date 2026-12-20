@@ -159,6 +159,7 @@ struct PencilAnnotationView: View {
     @State private var selectedColor: Color = AnnotationColor.yellow.color
     @AppStorage("styleAnnotation.strokeWeight") private var selectedStrokeWeight = StrokeWeight.regular.rawValue
     @State private var isColorPickerPresented = false
+    @State private var isDeleteAllConfirmationPresented = false
     @State private var importError: String?
     @State private var undoHistory: [AnnotationSnapshot] = []
     @State private var redoHistory: [AnnotationSnapshot] = []
@@ -209,6 +210,18 @@ struct PencilAnnotationView: View {
             await loadDocumentPages()
         }
         .onDisappear { saveNow() }
+        .confirmationDialog(
+            "Delete all annotations?",
+            isPresented: $isDeleteAllConfirmationPresented,
+            titleVisibility: .visible
+        ) {
+            Button("Delete All", role: .destructive) {
+                deleteAllAnnotationsOnCurrentPage()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This removes all highlights and handwriting on page \(currentPageIndex + 1). You can undo this until you close the app.")
+        }
         .alert(
             "Unable to read document",
             isPresented: Binding(
@@ -429,6 +442,20 @@ struct PencilAnnotationView: View {
         scheduleAutosave()
     }
 
+    private var currentPageHasAnnotations: Bool {
+        guard let drawing = pageDrawings[currentPageIndex] else { return false }
+        return !drawing.strokes.isEmpty
+    }
+
+    private func deleteAllAnnotationsOnCurrentPage() {
+        guard drawingHistoryBaseline == nil, currentPageHasAnnotations else { return }
+        undoHistory.append(currentSnapshot)
+        redoHistory.removeAll()
+        pageDrawings[currentPageIndex] = PKDrawing()
+        historySnapshot = currentSnapshot
+        saveNow()
+    }
+
     private var unreadableDocumentContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             Image(systemName: "doc.text.viewfinder")
@@ -484,6 +511,15 @@ struct PencilAnnotationView: View {
             }
             .disabled(redoHistory.isEmpty || drawingHistoryBaseline != nil)
             .accessibilityHint("Redo the most recently undone change")
+
+            Button(role: .destructive) {
+                isDeleteAllConfirmationPresented = true
+            } label: {
+                Label("Delete All", systemImage: "trash")
+            }
+            .tint(.red)
+            .disabled(!currentPageHasAnnotations || drawingHistoryBaseline != nil)
+            .accessibilityHint("Delete all annotations on the current page")
         }
         .buttonStyle(.bordered)
         .fixedSize()
