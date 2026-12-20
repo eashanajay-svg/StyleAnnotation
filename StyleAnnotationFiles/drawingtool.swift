@@ -59,6 +59,63 @@ private enum AnnotationColor: String, CaseIterable, Identifiable {
     }
 }
 
+private enum StrokeWeight: Int, CaseIterable, Identifiable {
+    case extraLight
+    case light
+    case regular
+    case heavy
+    case extraHeavy
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .extraLight: return "Extra light"
+        case .light: return "Light"
+        case .regular: return "Regular"
+        case .heavy: return "Heavy"
+        case .extraHeavy: return "Extra heavy"
+        }
+    }
+
+    var handwritingWidth: CGFloat {
+        switch self {
+        case .extraLight: return 1
+        case .light: return 1.6
+        case .regular: return 2.2
+        case .heavy: return 3.5
+        case .extraHeavy: return 5.5
+        }
+    }
+
+    var highlightWidth: CGFloat {
+        switch self {
+        case .extraLight: return 12
+        case .light: return 18
+        case .regular: return 24
+        case .heavy: return 32
+        case .extraHeavy: return 42
+        }
+    }
+
+    var previewWidth: CGFloat {
+        CGFloat(rawValue + 1) * 1.1
+    }
+}
+
+private struct WavyStroke: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY + rect.height * 0.7))
+        path.addCurve(
+            to: CGPoint(x: rect.maxX, y: rect.minY + rect.height * 0.3),
+            control1: CGPoint(x: rect.minX + rect.width * 0.32, y: rect.minY),
+            control2: CGPoint(x: rect.minX + rect.width * 0.68, y: rect.maxY)
+        )
+        return path
+    }
+}
+
 private struct DocumentPage: Identifiable, Sendable {
     let index: Int
     let title: String?
@@ -100,6 +157,7 @@ struct PencilAnnotationView: View {
     @State private var horizontalPageID: Int? = 0
     @State private var mode: AnnotationMode = .highlight
     @State private var selectedColor: Color = AnnotationColor.yellow.color
+    @AppStorage("styleAnnotation.strokeWeight") private var selectedStrokeWeight = StrokeWeight.regular.rawValue
     @State private var isColorPickerPresented = false
     @State private var importError: String?
     @State private var isDeleteAllConfirmationPresented = false
@@ -129,6 +187,10 @@ struct PencilAnnotationView: View {
 
     private var hasAnnotations: Bool {
         pageDrawings.values.contains { !$0.strokes.isEmpty }
+    }
+
+    private var selectedStrokeWeightValue: StrokeWeight {
+        StrokeWeight(rawValue: selectedStrokeWeight) ?? .regular
     }
 
     var body: some View {
@@ -303,6 +365,7 @@ struct PencilAnnotationView: View {
                     drawing: drawingBinding(for: page.index),
                     mode: mode,
                     color: selectedColor,
+                    strokeWeight: selectedStrokeWeightValue,
                     onDrawingBegan: beginDrawingHistoryGroup,
                     onDrawingEnded: finishDrawingHistoryGroup
                 )
@@ -409,8 +472,11 @@ struct PencilAnnotationView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 14) {
                 modeButtons
-                if mode == .highlight {
-                    colorButtons
+                if mode == .highlight || mode == .handwriting {
+                    strokeWeightButtons
+                    if mode == .highlight {
+                        colorButtons
+                    }
                 }
 
                 Button {
@@ -487,6 +553,35 @@ struct PencilAnnotationView: View {
             .padding(.vertical, 8)
             .background(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private var strokeWeightButtons: some View {
+        HStack(spacing: 2) {
+            ForEach(StrokeWeight.allCases) { weight in
+                Button {
+                    selectedStrokeWeight = weight.rawValue
+                } label: {
+                    WavyStroke()
+                        .stroke(
+                            Color.primary,
+                            style: StrokeStyle(lineWidth: weight.previewWidth, lineCap: .round, lineJoin: .round)
+                        )
+                        .frame(width: 26, height: 22)
+                        .frame(width: 36, height: 36)
+                        .background(
+                            selectedStrokeWeightValue == weight
+                                ? Color.accentColor.opacity(0.16)
+                                : Color.clear
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(weight.label) stroke thickness")
+                .accessibilityAddTraits(selectedStrokeWeightValue == weight ? .isSelected : [])
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Stroke thickness")
     }
 
     private var colorButtons: some View {
@@ -863,6 +958,7 @@ private struct PagePencilCanvas: UIViewRepresentable {
     @Binding var drawing: PKDrawing
     let mode: AnnotationMode
     let color: Color
+    let strokeWeight: StrokeWeight
     let onDrawingBegan: () -> Void
     let onDrawingEnded: () -> Void
 
@@ -922,6 +1018,7 @@ private struct PagePencilCanvas: UIViewRepresentable {
 
         guard coordinator.lastMode != mode
                 || coordinator.lastColor != color
+                || coordinator.lastStrokeWeight != strokeWeight
                 || !canvasToolMatchesMode else {
             return
         }
@@ -931,13 +1028,13 @@ private struct PagePencilCanvas: UIViewRepresentable {
             canvas.tool = PKInkingTool(
                 .marker,
                 color: UIColor(color).withAlphaComponent(0.52),
-                width: 24
+                width: strokeWeight.highlightWidth
             )
         case .handwriting:
             canvas.tool = PKInkingTool(
                 .pencil,
                 color: UIColor.black.withAlphaComponent(0.88),
-                width: 2.2
+                width: strokeWeight.handwritingWidth
             )
         case .selection:
             canvas.tool = PKLassoTool()
@@ -946,6 +1043,7 @@ private struct PagePencilCanvas: UIViewRepresentable {
         }
         coordinator.lastMode = mode
         coordinator.lastColor = color
+        coordinator.lastStrokeWeight = strokeWeight
     }
 
     @MainActor
@@ -956,6 +1054,7 @@ private struct PagePencilCanvas: UIViewRepresentable {
         var isSyncingFromSwiftUI = false
         var lastMode: AnnotationMode?
         var lastColor: Color?
+        var lastStrokeWeight: StrokeWeight?
 
         init(_ parent: PagePencilCanvas) {
             self.parent = parent

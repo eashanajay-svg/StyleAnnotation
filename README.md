@@ -23,6 +23,7 @@ StyleAnnotation is a digital reading and annotation app for organizing documents
 ### Annotation tools
 * Highlight with yellow, pink, blue, green, or purple, or choose any hue and shade with the custom color picker.
 * Write or draw with black ink.
+* Choose from five stroke thicknesses for highlighting and handwriting; the selected thickness is remembered.
 * Use PencilKit’s lasso to select, move, and resize handwriting.
 * Erase complete handwriting or highlight strokes with the vector eraser.
 * **Undo and redo:** Reverse or restore drawing changes.
