@@ -205,6 +205,9 @@ struct PencilAnnotationView: View {
             ToolbarItem(placement: .topBarLeading) {
                 AppearanceMenu()
             }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                historyButtons
+            }
         }
         .task(id: file.id) {
             await loadDocumentPages()
@@ -220,7 +223,7 @@ struct PencilAnnotationView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes all highlights and handwriting on page \(currentPageIndex + 1). You can undo this until you close the app.")
+            Text("This removes all highlights and handwriting on page \(currentPageIndex + 1). The deletion is saved locally, and you can undo it until you close the app.")
         }
         .alert(
             "Unable to read document",
@@ -488,10 +491,6 @@ struct PencilAnnotationView: View {
                 .accessibilityLabel("Reading layout: \(layoutMode.label)")
                 .accessibilityHint("Switch between vertical scrolling and horizontal page swiping")
 
-                Rectangle()
-                    .fill(Color.primary.opacity(0.12))
-                    .frame(width: 1, height: 24)
-                historyButtons
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
@@ -504,12 +503,16 @@ struct PencilAnnotationView: View {
                 Label("Undo", systemImage: "arrow.uturn.backward")
             }
             .disabled(undoHistory.isEmpty || drawingHistoryBaseline != nil)
+            .labelStyle(.iconOnly)
+            .accessibilityLabel("Undo")
             .accessibilityHint("Undo the most recent drawing change")
 
             Button(action: redo) {
                 Label("Redo", systemImage: "arrow.uturn.forward")
             }
             .disabled(redoHistory.isEmpty || drawingHistoryBaseline != nil)
+            .labelStyle(.iconOnly)
+            .accessibilityLabel("Redo")
             .accessibilityHint("Redo the most recently undone change")
 
             Button(role: .destructive) {
@@ -519,10 +522,10 @@ struct PencilAnnotationView: View {
             }
             .tint(.red)
             .disabled(!currentPageHasAnnotations || drawingHistoryBaseline != nil)
+            .labelStyle(.iconOnly)
+            .accessibilityLabel("Delete all annotations")
             .accessibilityHint("Delete all annotations on the current page")
         }
-        .buttonStyle(.bordered)
-        .fixedSize()
     }
 
     private var modeButtons: some View {
