@@ -149,9 +149,6 @@ struct PencilAnnotationView: View {
 
     @AppStorage("styleAnnotation.readingLayout") private var layoutMode: ReadingLayoutMode = .vertical
     @State private var pageDrawings: [Int: PKDrawing]
-    // Explicit signal for live PencilKit canvases: Delete All must reset their
-    // internal drawing state, not merely clear the parent dictionary.
-    @State private var drawingResetGeneration = 0
     @State private var pages: [DocumentPage] = []
     @State private var isLoadingDocument = true
     @State private var isDocumentUnreadable = false
@@ -366,17 +363,12 @@ struct PencilAnnotationView: View {
             .overlay {
                 PagePencilCanvas(
                     drawing: drawingBinding(for: page.index),
-                    drawingResetGeneration: drawingResetGeneration,
                     mode: mode,
                     color: selectedColor,
                     strokeWeight: selectedStrokeWeightValue,
                     onDrawingBegan: beginDrawingHistoryGroup,
                     onDrawingEnded: finishDrawingHistoryGroup
                 )
-                // Force SwiftUI to destroy and recreate the underlying PKCanvasView
-                // after Delete All. This prevents a mounted canvas from retaining
-                // internal PencilKit state across the reset.
-                .id(drawingResetGeneration)
             }
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(canvasOverlay)
@@ -460,9 +452,6 @@ struct PencilAnnotationView: View {
         undoHistory.append(currentSnapshot)
         redoHistory.removeAll()
         historySnapshot = cleared
-        // Invalidate queued canvas-to-SwiftUI updates and explicitly tell every
-        // mounted page canvas to replace its internal drawing with an empty one.
-        drawingResetGeneration &+= 1
         pageDrawings = [:]
         scheduleAutosave()
     }
@@ -967,7 +956,6 @@ private struct HighlightColorPicker: View {
 
 private struct PagePencilCanvas: UIViewRepresentable {
     @Binding var drawing: PKDrawing
-    let drawingResetGeneration: Int
     let mode: AnnotationMode
     let color: Color
     let strokeWeight: StrokeWeight
@@ -978,12 +966,8 @@ private struct PagePencilCanvas: UIViewRepresentable {
         let canvas = PalmRejectingCanvasView()
         canvas.delegate = context.coordinator
 
-        let initialData = drawing.dataRepresentation()
         context.coordinator.isSyncingFromSwiftUI = true
         canvas.drawing = drawing
-        context.coordinator.lastCanvasData = initialData
-        context.coordinator.lastParentData = initialData
-        context.coordinator.lastDrawingResetGeneration = drawingResetGeneration
         context.coordinator.isSyncingFromSwiftUI = false
 
         applyTool(to: canvas, coordinator: context.coordinator)
@@ -993,30 +977,13 @@ private struct PagePencilCanvas: UIViewRepresentable {
     func updateUIView(_ canvas: PalmRejectingCanvasView, context: Context) {
         context.coordinator.parent = self
 
-        let incomingData = drawing.dataRepresentation()
-        let didRequestFullReset =
-            context.coordinator.lastDrawingResetGeneration != drawingResetGeneration
-
-        if didRequestFullReset {
-            // Delete All is an explicit command, not an ordinary data diff.
-            // Force the PKCanvasView to clear even when its cached serialized
-            // state happens to compare equal to the incoming empty drawing.
+        // SwiftUI state is the committed source of truth. Compare it directly
+        // with the live canvas so an old coordinator cache cannot suppress an
+        // undo, redo, or clear that returns to a previously seen drawing.
+        if drawing.dataRepresentation() != canvas.drawing.dataRepresentation() {
             context.coordinator.isSyncingFromSwiftUI = true
             canvas.drawing = drawing
-            context.coordinator.lastCanvasData = incomingData
-            context.coordinator.lastParentData = incomingData
-            context.coordinator.lastDrawingResetGeneration = drawingResetGeneration
             context.coordinator.isSyncingFromSwiftUI = false
-        } else if incomingData != context.coordinator.lastParentData {
-            // A parent-side edit (undo, redo, or erase propagation) replaces
-            // the canvas drawing when it differs from the last committed state.
-            context.coordinator.lastParentData = incomingData
-            if incomingData != context.coordinator.lastCanvasData {
-                context.coordinator.isSyncingFromSwiftUI = true
-                canvas.drawing = drawing
-                context.coordinator.lastCanvasData = incomingData
-                context.coordinator.isSyncingFromSwiftUI = false
-            }
         }
 
         applyTool(to: canvas, coordinator: context.coordinator)
@@ -1079,9 +1046,6 @@ private struct PagePencilCanvas: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, PKCanvasViewDelegate {
         var parent: PagePencilCanvas
-        var lastCanvasData: Data?
-        var lastParentData: Data?
-        var lastDrawingResetGeneration: Int?
         var isSyncingFromSwiftUI = false
         var lastMode: AnnotationMode?
         var lastColor: Color?
@@ -1111,18 +1075,8 @@ private struct PagePencilCanvas: UIViewRepresentable {
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
             guard !isSyncingFromSwiftUI else { return }
 
-            // PencilKit delegate callbacks are delivered on the main thread.
-            // Commit the drawing to the SwiftUI binding synchronously instead
-            // of queuing a Task that can race with Delete All or a canvas reset.
             let updatedDrawing = canvasView.drawing
-            let updatedData = updatedDrawing.dataRepresentation()
-            guard updatedData != lastCanvasData else { return }
-
-            // Update both sides of the synchronization baseline before writing
-            // the binding. updateUIView will then recognize this as the same
-            // drawing already held by the canvas, not an external replacement.
-            lastCanvasData = updatedData
-            lastParentData = updatedData
+            guard updatedDrawing.dataRepresentation() != parent.drawing.dataRepresentation() else { return }
             parent.drawing = updatedDrawing
         }
     }
