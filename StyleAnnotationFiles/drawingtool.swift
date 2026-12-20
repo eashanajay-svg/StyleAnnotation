@@ -373,6 +373,10 @@ struct PencilAnnotationView: View {
                     onDrawingBegan: beginDrawingHistoryGroup,
                     onDrawingEnded: finishDrawingHistoryGroup
                 )
+                // Force SwiftUI to destroy and recreate the underlying PKCanvasView
+                // after Delete All. This prevents a mounted canvas from retaining
+                // internal PencilKit state across the reset.
+                .id(drawingResetGeneration)
             }
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(canvasOverlay)
@@ -1021,6 +1025,10 @@ private struct PagePencilCanvas: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: PalmRejectingCanvasView, coordinator: Coordinator) {
+        // A canvas being removed must not be allowed to publish a previously
+        // captured drawing snapshot after Delete All has replaced its identity.
+        coordinator.invalidatePendingDrawingUpdates()
+        coordinator.isSyncingFromSwiftUI = true
         uiView.delegate = nil
         uiView.restoreAncestorScrollViews()
     }
