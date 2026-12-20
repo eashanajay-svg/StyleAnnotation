@@ -56,11 +56,35 @@ struct Workspace: Codable, Identifiable {
     var id: UUID = UUID()
     var name: String
     var files: [WorkspaceFile] = []
+    var updatedAt: Date = .now
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, files, updatedAt
+    }
+
+    init(id: UUID = UUID(), name: String, files: [WorkspaceFile] = [], updatedAt: Date = .now) {
+        self.id = id
+        self.name = name
+        self.files = files
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try container.decode(String.self, forKey: .name)
+        files = try container.decodeIfPresent([WorkspaceFile].self, forKey: .files) ?? []
+        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt)
+            ?? Date(timeIntervalSince1970: 0)
+    }
 }
 
 @MainActor
 final class WorkspaceStore: ObservableObject {
     @Published private(set) var workspaces: [Workspace] = []
+    var onLocalChange: (() -> Void)?
+    private let deletionTimestampsKey = "styleAnnotation.workspaceDeletionTimestamps"
+    private var isApplyingRemoteChanges = false
 
     private static let rootDirectory: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -96,6 +120,7 @@ final class WorkspaceStore: ObservableObject {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanName.isEmpty else { return }
         workspaces[index].name = cleanName
+        workspaces[index].updatedAt = .now
         persist()
     }
 
@@ -108,6 +133,53 @@ final class WorkspaceStore: ObservableObject {
             return
         }
 
+        recordDeletion(of: id, at: .now)
+        let remainingFileNames = Set(workspaces.flatMap { $0.files.map(\.storedFileName) })
+        for fileName in Set(removedWorkspace.files.map(\.storedFileName)) where !remainingFileNames.contains(fileName) {
+            removeStoredFileIfSafe(named: fileName)
+        }
+    }
+
+    var deletionTimestamps: [UUID: Date] {
+        let values = UserDefaults.standard.dictionary(forKey: deletionTimestampsKey) as? [String: Double] ?? [:]
+        return Dictionary(uniqueKeysWithValues: values.compactMap { key, timestamp in
+            guard let id = UUID(uuidString: key) else { return nil }
+            return (id, Date(timeIntervalSince1970: timestamp))
+        })
+    }
+
+    func applyRemoteWorkspace(_ workspace: Workspace) throws {
+        isApplyingRemoteChanges = true
+        defer { isApplyingRemoteChanges = false }
+
+        let previousWorkspaces = workspaces
+        if let index = workspaces.firstIndex(where: { $0.id == workspace.id }) {
+            workspaces[index] = workspace
+        } else {
+            workspaces.insert(workspace, at: 0)
+        }
+        guard persist() else {
+            workspaces = previousWorkspaces
+            throw WorkspaceStoreError.persistenceFailed
+        }
+        clearDeletion(of: workspace.id)
+    }
+
+    func applyRemoteDeletion(of id: UUID, at date: Date) throws {
+        isApplyingRemoteChanges = true
+        defer { isApplyingRemoteChanges = false }
+
+        guard let index = workspaces.firstIndex(where: { $0.id == id }) else {
+            recordDeletion(of: id, at: date)
+            return
+        }
+
+        let removedWorkspace = workspaces.remove(at: index)
+        guard persist() else {
+            workspaces.insert(removedWorkspace, at: index)
+            throw WorkspaceStoreError.persistenceFailed
+        }
+        recordDeletion(of: id, at: date)
         let remainingFileNames = Set(workspaces.flatMap { $0.files.map(\.storedFileName) })
         for fileName in Set(removedWorkspace.files.map(\.storedFileName)) where !remainingFileNames.contains(fileName) {
             removeStoredFileIfSafe(named: fileName)
@@ -127,25 +199,42 @@ final class WorkspaceStore: ObservableObject {
             let displayName = sourceURL.deletingPathExtension().lastPathComponent
             workspaces[workspaceIndex].files.append(WorkspaceFile(name: displayName, storedFileName: storedName))
         }
-        persist()
+        workspaces[workspaceIndex].updatedAt = .now
+        guard persist() else { throw WorkspaceStoreError.persistenceFailed }
     }
 
     func saveAnnotations(pageDrawings: [Int: Data], workspaceID: UUID, fileID: UUID) {
-            guard let workspaceIndex = workspaces.firstIndex(where: { $0.id == workspaceID }),
-                  let fileIndex = workspaces[workspaceIndex].files.firstIndex(where: { $0.id == fileID }) else { return }
-            workspaces[workspaceIndex].files[fileIndex].pageDrawings = pageDrawings
-            workspaces[workspaceIndex].files[fileIndex].drawingData = pageDrawings[0] ?? PKDrawing().dataRepresentation()
-            persist()
-        }
+        guard let workspaceIndex = workspaces.firstIndex(where: { $0.id == workspaceID }),
+              let fileIndex = workspaces[workspaceIndex].files.firstIndex(where: { $0.id == fileID }) else { return }
+        workspaces[workspaceIndex].files[fileIndex].pageDrawings = pageDrawings
+        workspaces[workspaceIndex].files[fileIndex].drawingData = pageDrawings[0] ?? PKDrawing().dataRepresentation()
+        workspaces[workspaceIndex].updatedAt = .now
+        persist()
+    }
 
     private func persist() -> Bool {
         guard let data = try? JSONEncoder().encode(workspaces) else { return false }
         do {
             try data.write(to: storeURL, options: .atomic)
+            if !isApplyingRemoteChanges {
+                onLocalChange?()
+            }
             return true
         } catch {
             return false
         }
+    }
+
+    private func recordDeletion(of id: UUID, at date: Date) {
+        var values = UserDefaults.standard.dictionary(forKey: deletionTimestampsKey) as? [String: Double] ?? [:]
+        values[id.uuidString] = date.timeIntervalSince1970
+        UserDefaults.standard.set(values, forKey: deletionTimestampsKey)
+    }
+
+    private func clearDeletion(of id: UUID) {
+        var values = UserDefaults.standard.dictionary(forKey: deletionTimestampsKey) as? [String: Double] ?? [:]
+        values.removeValue(forKey: id.uuidString)
+        UserDefaults.standard.set(values, forKey: deletionTimestampsKey)
     }
 
     private func removeStoredFileIfSafe(named fileName: String) {
@@ -155,6 +244,14 @@ final class WorkspaceStore: ObservableObject {
               let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
               attributes[.type] as? FileAttributeType == .typeRegular else { return }
         try? FileManager.default.removeItem(at: fileURL)
+    }
+}
+
+private enum WorkspaceStoreError: LocalizedError {
+    case persistenceFailed
+
+    var errorDescription: String? {
+        return "The workspace data could not be saved locally."
     }
 }
 
@@ -185,8 +282,22 @@ struct AppearanceMenu: View {
 
 @main
 struct StyleAnnotationApp: App {
-    @StateObject private var store = WorkspaceStore()
+    @StateObject private var store: WorkspaceStore
+    @StateObject private var accountStore: AccountStore
     @AppStorage("styleAnnotation.appearance") private var appearance = "light"
+    @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        AccountStore.configureFirebaseIfAvailable()
+        let workspaceStore = WorkspaceStore()
+        let accountStore = AccountStore()
+        workspaceStore.onLocalChange = { [weak workspaceStore, weak accountStore] in
+            guard let workspaceStore, let accountStore, accountStore.user != nil else { return }
+            accountStore.scheduleSync(workspaceStore: workspaceStore)
+        }
+        _store = StateObject(wrappedValue: workspaceStore)
+        _accountStore = StateObject(wrappedValue: accountStore)
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -194,7 +305,27 @@ struct StyleAnnotationApp: App {
                 WorkspaceHomeView()
             }
             .environmentObject(store)
+            .environmentObject(accountStore)
             .preferredColorScheme(appearance == "dark" ? .dark : .light)
+            .onOpenURL { accountStore.handleOpenURL($0) }
+            .task {
+                guard accountStore.user != nil else { return }
+                do {
+                    try await accountStore.sync(workspaceStore: store)
+                } catch {
+                    accountStore.reportError(error)
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active, accountStore.user != nil else { return }
+                Task {
+                    do {
+                        try await accountStore.sync(workspaceStore: store)
+                    } catch {
+                        accountStore.reportError(error)
+                    }
+                }
+            }
         }
     }
 }
@@ -271,10 +402,13 @@ private struct WorkspaceHomeView: View {
                     AppearanceMenu()
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { newWorkspaceName = ""; isCreatingWorkspace = true } label: {
-                        Label("New workspace", systemImage: "plus")
+                    HStack {
+                        AccountMenu()
+                        Button { newWorkspaceName = ""; isCreatingWorkspace = true } label: {
+                            Label("New workspace", systemImage: "plus")
+                        }
+                        .accessibilityHint("Create a named workspace for your documents")
                     }
-                    .accessibilityHint("Create a named workspace for your documents")
                 }
             }
             .alert("New workspace", isPresented: $isCreatingWorkspace) {

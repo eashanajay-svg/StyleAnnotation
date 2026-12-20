@@ -1,0 +1,22 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{userId}/workspaces/{workspaceId} {
+      function isOwner() {
+        return request.auth != null && request.auth.uid == userId;
+      }
+
+      allow get, list: if isOwner();
+      allow create, update: if isOwner()
+        && request.resource.data.keys().hasOnly(["isDeleted", "updatedAt", "manifestPath", "fileNames"])
+        && request.resource.data.keys().hasAll(["isDeleted", "updatedAt", "fileNames"])
+        && request.resource.data.isDeleted is bool
+        && request.resource.data.updatedAt is timestamp
+        && request.resource.data.fileNames is list
+        && (request.resource.data.isDeleted
+          || request.resource.data.manifestPath == "users/" + userId + "/workspaces/" + workspaceId + "/manifest.json");
+      allow delete: if false;
+    }
+  }
+}
