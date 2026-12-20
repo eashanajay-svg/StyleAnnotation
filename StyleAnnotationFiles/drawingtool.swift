@@ -982,6 +982,9 @@ private struct PagePencilCanvas: UIViewRepresentable {
 
         let incomingData = drawing.dataRepresentation()
         if incomingData != context.coordinator.lastParentData {
+            // A parent-side edit (undo, redo, erase propagation, or Delete All)
+            // supersedes any delegate update that has not reached the binding yet.
+            context.coordinator.invalidatePendingDrawingUpdates()
             context.coordinator.lastParentData = incomingData
             if incomingData != context.coordinator.lastCanvasData {
                 context.coordinator.isSyncingFromSwiftUI = true
@@ -1052,6 +1055,10 @@ private struct PagePencilCanvas: UIViewRepresentable {
         var lastCanvasData: Data?
         var lastParentData: Data?
         var isSyncingFromSwiftUI = false
+        // Delegate callbacks can arrive in quick succession while SwiftUI is also
+        // replacing drawings (notably after Delete All). Only the newest pending
+        // canvas snapshot is allowed to update the parent binding.
+        private var drawingUpdateGeneration: UInt64 = 0
         var lastMode: AnnotationMode?
         var lastColor: Color?
         var lastStrokeWeight: StrokeWeight?
@@ -1060,16 +1067,23 @@ private struct PagePencilCanvas: UIViewRepresentable {
             self.parent = parent
         }
 
+        func invalidatePendingDrawingUpdates() {
+            drawingUpdateGeneration &+= 1
+        }
+
         func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
             guard !isSyncingFromSwiftUI else { return }
-            Task { @MainActor [weak self] in
-                self?.parent.onDrawingBegan()
-            }
+            parent.onDrawingBegan()
         }
 
         func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
             guard !isSyncingFromSwiftUI else { return }
+
+            // PencilKit may deliver its final drawing-change callback immediately
+            // around the end-of-tool callback. Yield once so that final snapshot
+            // is committed before the history group is closed.
             Task { @MainActor [weak self] in
+                await Task.yield()
                 self?.parent.onDrawingEnded()
             }
         }
@@ -1079,10 +1093,21 @@ private struct PagePencilCanvas: UIViewRepresentable {
             let updatedDrawing = canvasView.drawing
             let updatedData = updatedDrawing.dataRepresentation()
             guard updatedData != lastCanvasData else { return }
+
             lastCanvasData = updatedData
+            drawingUpdateGeneration &+= 1
+            let generation = drawingUpdateGeneration
 
             Task { @MainActor [weak self] in
-                self?.parent.drawing = updatedDrawing
+                guard let self,
+                      self.drawingUpdateGeneration == generation,
+                      !self.isSyncingFromSwiftUI else {
+                    return
+                }
+
+                // Do not let a delayed callback from an older canvas state
+                // overwrite a newer parent-side operation such as Delete All.
+                self.parent.drawing = updatedDrawing
             }
         }
     }
