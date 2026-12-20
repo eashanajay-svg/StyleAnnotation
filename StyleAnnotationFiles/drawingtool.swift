@@ -1001,7 +1001,6 @@ private struct PagePencilCanvas: UIViewRepresentable {
             // Delete All is an explicit command, not an ordinary data diff.
             // Force the PKCanvasView to clear even when its cached serialized
             // state happens to compare equal to the incoming empty drawing.
-            context.coordinator.invalidatePendingDrawingUpdates()
             context.coordinator.isSyncingFromSwiftUI = true
             canvas.drawing = drawing
             context.coordinator.lastCanvasData = incomingData
@@ -1009,9 +1008,8 @@ private struct PagePencilCanvas: UIViewRepresentable {
             context.coordinator.lastDrawingResetGeneration = drawingResetGeneration
             context.coordinator.isSyncingFromSwiftUI = false
         } else if incomingData != context.coordinator.lastParentData {
-            // A parent-side edit (undo, redo, or erase propagation) supersedes
-            // any delegate update that has not reached the binding yet.
-            context.coordinator.invalidatePendingDrawingUpdates()
+            // A parent-side edit (undo, redo, or erase propagation) replaces
+            // the canvas drawing when it differs from the last committed state.
             context.coordinator.lastParentData = incomingData
             if incomingData != context.coordinator.lastCanvasData {
                 context.coordinator.isSyncingFromSwiftUI = true
@@ -1025,9 +1023,7 @@ private struct PagePencilCanvas: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: PalmRejectingCanvasView, coordinator: Coordinator) {
-        // A canvas being removed must not be allowed to publish a previously
-        // captured drawing snapshot after Delete All has replaced its identity.
-        coordinator.invalidatePendingDrawingUpdates()
+        // Stop accepting drawing callbacks while this canvas is being removed.
         coordinator.isSyncingFromSwiftUI = true
         uiView.delegate = nil
         uiView.restoreAncestorScrollViews()
@@ -1087,20 +1083,12 @@ private struct PagePencilCanvas: UIViewRepresentable {
         var lastParentData: Data?
         var lastDrawingResetGeneration: Int?
         var isSyncingFromSwiftUI = false
-        // Delegate callbacks can arrive in quick succession while SwiftUI is also
-        // replacing drawings (notably after Delete All). Only the newest pending
-        // canvas snapshot is allowed to update the parent binding.
-        private var drawingUpdateGeneration: UInt64 = 0
         var lastMode: AnnotationMode?
         var lastColor: Color?
         var lastStrokeWeight: StrokeWeight?
 
         init(_ parent: PagePencilCanvas) {
             self.parent = parent
-        }
-
-        func invalidatePendingDrawingUpdates() {
-            drawingUpdateGeneration &+= 1
         }
 
         func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
@@ -1122,25 +1110,20 @@ private struct PagePencilCanvas: UIViewRepresentable {
 
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
             guard !isSyncingFromSwiftUI else { return }
+
+            // PencilKit delegate callbacks are delivered on the main thread.
+            // Commit the drawing to the SwiftUI binding synchronously instead
+            // of queuing a Task that can race with Delete All or a canvas reset.
             let updatedDrawing = canvasView.drawing
             let updatedData = updatedDrawing.dataRepresentation()
             guard updatedData != lastCanvasData else { return }
 
+            // Update both sides of the synchronization baseline before writing
+            // the binding. updateUIView will then recognize this as the same
+            // drawing already held by the canvas, not an external replacement.
             lastCanvasData = updatedData
-            drawingUpdateGeneration &+= 1
-            let generation = drawingUpdateGeneration
-
-            Task { @MainActor [weak self] in
-                guard let self,
-                      self.drawingUpdateGeneration == generation,
-                      !self.isSyncingFromSwiftUI else {
-                    return
-                }
-
-                // Do not let a delayed callback from an older canvas state
-                // overwrite a newer parent-side operation such as Delete All.
-                self.parent.drawing = updatedDrawing
-            }
+            lastParentData = updatedData
+            parent.drawing = updatedDrawing
         }
     }
 }
