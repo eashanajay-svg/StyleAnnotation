@@ -370,11 +370,7 @@ struct PencilAnnotationView: View {
                 let newData = newDrawing.dataRepresentation()
                 guard existingData != newData else { return }
 
-                if newDrawing.strokes.isEmpty {
-                    pageDrawings.removeValue(forKey: pageIndex)
-                } else {
-                    pageDrawings[pageIndex] = newDrawing
-                }
+                pageDrawings[pageIndex] = newDrawing
                 recordHistoryChange()
                 scheduleAutosave()
             }
@@ -948,11 +944,13 @@ private struct PagePencilCanvas: UIViewRepresentable {
         // SwiftUI state is the committed source of truth. Compare it directly
         // with the live canvas so an old coordinator cache cannot suppress an
         // undo or redo that returns to a previously seen drawing.
-        if !context.coordinator.isUsingTool
-            && drawing.dataRepresentation() != canvas.drawing.dataRepresentation() {
-            context.coordinator.isSyncingFromSwiftUI = true
-            canvas.drawing = drawing
-            context.coordinator.isSyncingFromSwiftUI = false
+        if !context.coordinator.isUsingTool {
+            let bindingData = drawing.dataRepresentation()
+            if bindingData != canvas.drawing.dataRepresentation() {
+                context.coordinator.isSyncingFromSwiftUI = true
+                canvas.drawing = drawing
+                context.coordinator.isSyncingFromSwiftUI = false
+            }
         }
 
         applyTool(to: canvas, coordinator: context.coordinator)
@@ -1033,15 +1031,8 @@ private struct PagePencilCanvas: UIViewRepresentable {
 
         func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
             guard !isSyncingFromSwiftUI else { return }
-
-            // PencilKit may deliver its final drawing-change callback immediately
-            // around the end-of-tool callback. Yield once so that final snapshot
-            // is committed before the history group is closed.
-            Task { @MainActor [weak self] in
-                await Task.yield()
-                self?.parent.onDrawingEnded()
-                self?.isUsingTool = false
-            }
+            parent.onDrawingEnded()
+            isUsingTool = false
         }
 
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
