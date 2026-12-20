@@ -947,8 +947,9 @@ private struct PagePencilCanvas: UIViewRepresentable {
 
         // SwiftUI state is the committed source of truth. Compare it directly
         // with the live canvas so an old coordinator cache cannot suppress an
-        // undo, redo, or clear that returns to a previously seen drawing.
-        if drawing.dataRepresentation() != canvas.drawing.dataRepresentation() {
+        // undo or redo that returns to a previously seen drawing.
+        if !context.coordinator.isUsingTool
+            && drawing.dataRepresentation() != canvas.drawing.dataRepresentation() {
             context.coordinator.isSyncingFromSwiftUI = true
             canvas.drawing = drawing
             context.coordinator.isSyncingFromSwiftUI = false
@@ -1015,6 +1016,7 @@ private struct PagePencilCanvas: UIViewRepresentable {
     final class Coordinator: NSObject, PKCanvasViewDelegate {
         var parent: PagePencilCanvas
         var isSyncingFromSwiftUI = false
+        var isUsingTool = false
         var lastMode: AnnotationMode?
         var lastColor: Color?
         var lastStrokeWeight: StrokeWeight?
@@ -1025,6 +1027,7 @@ private struct PagePencilCanvas: UIViewRepresentable {
 
         func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
             guard !isSyncingFromSwiftUI else { return }
+            isUsingTool = true
             parent.onDrawingBegan()
         }
 
@@ -1037,6 +1040,7 @@ private struct PagePencilCanvas: UIViewRepresentable {
             Task { @MainActor [weak self] in
                 await Task.yield()
                 self?.parent.onDrawingEnded()
+                self?.isUsingTool = false
             }
         }
 
