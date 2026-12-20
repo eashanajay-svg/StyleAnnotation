@@ -27,7 +27,6 @@ StyleAnnotation is a digital reading and annotation app for organizing documents
 * Use PencilKit’s lasso to select, move, and resize handwriting.
 * Erase complete handwriting or highlight strokes with the vector eraser.
 * **Undo and redo:** Reverse or restore drawing changes.
-* **Delete all:** Clear all drawings in a file after confirming the action.
 * **Autosave:** Annotation changes are saved automatically per page and again when leaving a document.
 * **Appearance:** Choose light or dark mode; the selection is remembered.
 

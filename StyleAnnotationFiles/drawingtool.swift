@@ -160,7 +160,6 @@ struct PencilAnnotationView: View {
     @AppStorage("styleAnnotation.strokeWeight") private var selectedStrokeWeight = StrokeWeight.regular.rawValue
     @State private var isColorPickerPresented = false
     @State private var importError: String?
-    @State private var isDeleteAllConfirmationPresented = false
     @State private var undoHistory: [AnnotationSnapshot] = []
     @State private var redoHistory: [AnnotationSnapshot] = []
     @State private var historySnapshot: AnnotationSnapshot
@@ -210,18 +209,6 @@ struct PencilAnnotationView: View {
             await loadDocumentPages()
         }
         .onDisappear { saveNow() }
-        .confirmationDialog(
-            "Delete all annotations?",
-            isPresented: $isDeleteAllConfirmationPresented,
-            titleVisibility: .visible
-        ) {
-            Button("Delete All", role: .destructive) {
-                deleteAllAnnotations()
-            }
-            Button("Cancel", role: .cancel) { }
-        } message: {
-            Text("This will remove all drawings from this file.")
-        }
         .alert(
             "Unable to read document",
             isPresented: Binding(
@@ -446,16 +433,6 @@ struct PencilAnnotationView: View {
         scheduleAutosave()
     }
 
-    private func deleteAllAnnotations() {
-        guard drawingHistoryBaseline == nil, hasAnnotations else { return }
-        let cleared = AnnotationSnapshot(pageDrawings: [:])
-        undoHistory.append(currentSnapshot)
-        redoHistory.removeAll()
-        historySnapshot = cleared
-        pageDrawings = [:]
-        scheduleAutosave()
-    }
-
     private var unreadableDocumentContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             Image(systemName: "doc.text.viewfinder")
@@ -511,15 +488,6 @@ struct PencilAnnotationView: View {
             }
             .disabled(redoHistory.isEmpty || drawingHistoryBaseline != nil)
             .accessibilityHint("Redo the most recently undone change")
-
-            Button {
-                isDeleteAllConfirmationPresented = true
-            } label: {
-                Label("Delete All", systemImage: "trash")
-            }
-            .disabled(!hasAnnotations || drawingHistoryBaseline != nil)
-            .tint(.red)
-            .accessibilityHint("Delete all drawings in this file")
         }
         .buttonStyle(.bordered)
         .fixedSize()
