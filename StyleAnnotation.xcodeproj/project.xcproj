@@ -35,7 +35,6 @@
         { "path": "appentrypoint.swift", "target-membership": [ "StyleAnnotation/compile-sources" ] },
         { "path": "Assets.xcassets", "target-membership": [ "StyleAnnotation/resources" ] },
         { "path": "contentview.swift", "target-membership": [ "StyleAnnotation/compile-sources" ] },
-        { "path": "demotool.py", "target-membership": [ "StyleAnnotation/resources" ] },
         { "path": "drawingtool.swift", "target-membership": [ "StyleAnnotation/compile-sources" ] },
         { "path": "Final Logo Design.png", "target-membership": [ "StyleAnnotation/resources" ] },
         { "path": "Info.plist" },

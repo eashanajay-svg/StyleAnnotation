@@ -47,4 +47,4 @@ Firebase Cloud Storage may require a billing-enabled plan; check Firebase's curr
 The included rules restrict each account to its own cloud data. Sync uses the most recently updated workspace when copies conflict (the cloud copy wins ties), and propagates workspace deletions. Existing local workspaces are uploaded on first sync. To avoid moving one person's local files into another account, the app blocks syncing after this device has been linked to a different Google account. Signing out leaves local files available on the device.
 
 ## Technology
-The iOS and iPadOS app is written in Swift and uses SwiftUI, UIKit, PencilKit, PDFKit, and Vision. The repository also includes `demotool.py`, a small, dependency-free Tkinter drawing demo. It demonstrates basic highlighting and note strokes, color selection, undo, redo, and clearing; it is separate from the full Swift app.
+The iOS and iPadOS app is written in Swift and uses SwiftUI, UIKit, PencilKit, PDFKit, and Vision.
